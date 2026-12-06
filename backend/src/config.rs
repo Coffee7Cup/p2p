@@ -1,0 +1,41 @@
+use std::path::PathBuf;
+
+use crate::errors::P2pError;
+
+#[derive(Debug)]
+pub struct EngineConfig {
+    pub threads: usize,
+    pub state_dir: PathBuf,
+    pub cache_dir: PathBuf,
+}
+
+impl EngineConfig {
+    pub fn new(trds: usize, state_dir: impl Into<PathBuf>, cache_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            state_dir: state_dir.into(),
+            cache_dir: cache_dir.into(),
+            threads: trds,
+        }
+    }
+    pub fn verify(&self) -> Result<(), P2pError> {
+        if self.threads == 0 {
+            return Err(P2pError::TorBootstrap(
+                "0 is not the valid no of threads".to_string(),
+            ));
+        }
+
+        std::fs::create_dir_all(&self.state_dir)?;
+        std::fs::create_dir_all(&self.cache_dir)?;
+
+        let state = std::fs::canonicalize(&self.state_dir)?;
+        let cache = std::fs::canonicalize(&self.cache_dir)?;
+
+        if state == cache {
+            return Err(P2pError::TorConfig(
+                "State and cache directories must be different".into(),
+            ));
+        }
+
+        Ok(())
+    }
+}

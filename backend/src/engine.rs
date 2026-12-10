@@ -1,4 +1,5 @@
 use std::{
+    clone,
     collections::VecDeque,
     panic::{self, AssertUnwindSafe},
     sync::Arc,
@@ -66,7 +67,7 @@ pub enum EngineActions {
     },
 
     ListenForMessages {
-        sender: mpsc::Sender<IncomingMessage>,
+        sender: mpsc::Sender<Result<IncomingMessage, P2pError>>,
     },
 }
 
@@ -156,7 +157,6 @@ impl Engine {
         config: TorClientConfig,
     ) {
         let mut tc: Option<Arc<TorClient<PreferredRuntime>>> = None;
-        let (in_msg_sx, in_msg_rx) = mpsc::channel::<IncomingMessage>(124);
         loop {
             match cmd_rx.recv().await {
                 Some(EngineActions::TorInit { reply }) => {
@@ -179,7 +179,17 @@ impl Engine {
                 Some(EngineActions::TorExit { reply }) => {}
                 Some(EngineActions::GetStatus { reply }) => {}
                 Some(EngineActions::Shutdown) => {}
-                Some(EngineActions::ListenForMessages { sender }) => {}
+                Some(EngineActions::ListenForMessages { sender }) => match &tc {
+                    //TODO: go through the to docs and learn about the create_onion_service, and
+                    //launch_onion_servie
+                    Some(val) => {
+                        let tc = val.clone();
+                        tokio::spawn(async move {});
+                    }
+                    None => {
+                        sender.send(Err(P2pError::TorNotConnected));
+                    }
+                },
                 Some(EngineActions::SendMessage { recipient, message }) => {}
                 None => break,
             }

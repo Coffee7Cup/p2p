@@ -1,6 +1,4 @@
 use std::{
-    clone,
-    collections::VecDeque,
     panic::{self, AssertUnwindSafe},
     sync::Arc,
     thread,
@@ -10,12 +8,16 @@ use crate::config::EngineConfig;
 use crate::errors::P2pError;
 use arti_client::{
     TorClient,
-    config::{TorClientConfig, TorClientConfigBuilder},
+    config::{
+        TorClientConfig, TorClientConfigBuilder,
+        onion_service::{OnionServiceConfig, },
+    },
 };
+use futures::{ StreamExt};
 use tokio::{
-    runtime::Builder,
-    sync::{RwLock, mpsc, oneshot},
+    io::AsyncReadExt, runtime::Builder, sync::{RwLock, mpsc, oneshot}
 };
+use tor_cell::relaycell::msg::Connected;
 use tor_rtcompat::PreferredRuntime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +70,7 @@ pub enum EngineActions {
 
     ListenForMessages {
         sender: mpsc::Sender<Result<IncomingMessage, P2pError>>,
+        onion_service_conf: OnionServiceConfig,
     },
 }
 
@@ -75,6 +78,8 @@ pub struct Engine {
     cmd_tx: mpsc::Sender<EngineActions>,
     tor_status: Arc<RwLock<TorStatus>>,
 }
+
+
 
 impl Engine {
     pub fn new(config: EngineConfig) -> Result<Self, P2pError> {
@@ -179,12 +184,52 @@ impl Engine {
                 Some(EngineActions::TorExit { reply }) => {}
                 Some(EngineActions::GetStatus { reply }) => {}
                 Some(EngineActions::Shutdown) => {}
-                Some(EngineActions::ListenForMessages { sender }) => match &tc {
-                    //TODO: go through the to docs and learn about the create_onion_service, and
-                    //launch_onion_servie
+                Some(EngineActions::ListenForMessages {
+                    sender,
+                    onion_service_conf,
+                }) => match &tc {
                     Some(val) => {
                         let tc = val.clone();
-                        tokio::spawn(async move {});
+                        tokio::spawn(async move {
+                            let res = match tc.launch_onion_service(onion_service_conf) {
+                                Ok(Some(service)) => service,
+                                Ok(None) => {
+                                    let _ = sender
+                                        .send(Err(P2pError::TorInit(
+                                            "Service is Disabled in config".to_string(),
+                                        )))
+                                        .await;
+                                    return;
+                                }
+                                Err(er) => {
+                                    sender.send(Err(P2pError::TorInit(er.to_string())));
+                                    return;
+                                }
+                            };
+
+                            let  (service, rend_stream) = res;
+
+                            let mut stream = tor_hsservice::handle_rend_requests(rend_stream);
+
+                            while let Some(val) = stream.next().await {
+                                let val = val.accept(Connected::new_empty()).await;
+                                
+                                //WARN: when the connection is establihed: its not duplex, it just
+                                //read, learn how to make this as web socekts
+                                match val {
+                                    Ok(mut ds) => {
+                                        let mut buf : Vec<u8> = Vec::new();
+                                        ds.read_to_end(&mut buf);
+                                        //TODO: write a custome protocol, to paste msgs 
+                                        todo!();
+                                        
+                                    },
+                                    Err(err) => {
+                                        let _ = sender.send(Err(P2pError::Network(err.to_string()))).await;
+                                    }
+                                }
+                            }
+                        });
                     }
                     None => {
                         sender.send(Err(P2pError::TorNotConnected));
@@ -196,3 +241,5 @@ impl Engine {
         }
     }
 }
+
+fn handle_incoming_msgs() -> () {}

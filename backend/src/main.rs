@@ -1,5 +1,5 @@
 mod config;
-mod custom_proto;
+mod proto;
 mod engine;
 mod errors;
 

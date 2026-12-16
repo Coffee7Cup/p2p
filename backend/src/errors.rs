@@ -40,4 +40,12 @@ pub enum P2pError {
 
     #[error("Invalid config: {0}")]
     TorConfig(String),
+    
+    #[error("Error while preparing data: {0}")]
+    ForwardDataTransformation(String),
+
+    #[error("Error while extratracting data: {0}")]
+    BackwardDataTransformation(String)
+
+    #[error("")]
 }

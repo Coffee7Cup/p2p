@@ -4,21 +4,22 @@ use std::{
     thread,
 };
 
-use crate::config::EngineConfig;
+use crate::{config::EngineConfig, pipes::SimplePipe, proto::PipeLine};
 use crate::errors::P2pError;
 use arti_client::{
     TorClient,
-    config::{
-        TorClientConfig, TorClientConfigBuilder,
-        onion_service::{OnionServiceConfig, },
-    },
+    config::{TorClientConfig, TorClientConfigBuilder, onion_service::OnionServiceConfig},
 };
-use futures::{ StreamExt};
+use futures::StreamExt;
 use tokio::{
-    io::AsyncReadExt, runtime::Builder, sync::{RwLock, mpsc, oneshot}
+    io::AsyncReadExt,
+    runtime::Builder,
+    sync::{RwLock, mpsc, oneshot},
 };
 use tor_cell::relaycell::msg::Connected;
 use tor_rtcompat::PreferredRuntime;
+
+use crate::messages::{IncomingMessage, OutgoingMessage};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TorStatus {
@@ -27,24 +28,6 @@ pub enum TorStatus {
     Connected,
     Disconnecting,
     Failed(Option<String>), // String stores the reason last time failed
-}
-
-#[derive(Debug, Clone)]
-pub enum SendingUser {
-    Anonymous,
-    Known(String),
-}
-
-#[derive(Debug, Clone)]
-pub struct IncomingMessage {
-    pub sender: SendingUser,
-    pub payload: Vec<u8>,
-}
-
-#[derive(Debug, Clone)]
-pub enum OutgoingMessage {
-    YourName(Option<String>),
-    Payload(Vec<u8>),
 }
 
 #[derive(Debug)]
@@ -78,8 +61,6 @@ pub struct Engine {
     cmd_tx: mpsc::Sender<EngineActions>,
     tor_status: Arc<RwLock<TorStatus>>,
 }
-
-
 
 impl Engine {
     pub fn new(config: EngineConfig) -> Result<Self, P2pError> {
@@ -162,6 +143,9 @@ impl Engine {
         config: TorClientConfig,
     ) {
         let mut tc: Option<Arc<TorClient<PreferredRuntime>>> = None;
+        let mut _pipeline = PipeLine::new();
+        _pipeline.add(SimplePipe::new());
+        let pipeline = Arc::new(_pipeline);
         loop {
             match cmd_rx.recv().await {
                 Some(EngineActions::TorInit { reply }) => {
@@ -176,7 +160,7 @@ impl Engine {
                             tc = Some(_tc);
                         }
                         Err(er) => {
-                            reply.send(Err(er.to_string()));
+                            let _ = reply.send(Err(er.to_string()));
                             continue;
                         }
                     }
@@ -207,27 +191,32 @@ impl Engine {
                                 }
                             };
 
-                            let  (service, rend_stream) = res;
+                            let (service, rend_stream) = res;
 
                             let mut stream = tor_hsservice::handle_rend_requests(rend_stream);
 
                             while let Some(val) = stream.next().await {
-                                let val = val.accept(Connected::new_empty()).await;
-                                
-                                //WARN: when the connection is establihed: its not duplex, it just
-                                //read, learn how to make this as web socekts
-                                match val {
-                                    Ok(mut ds) => {
-                                        let mut buf : Vec<u8> = Vec::new();
-                                        ds.read_to_end(&mut buf);
-                                        //TODO: write a custome protocol, to paste msgs 
-                                        todo!();
-                                        
-                                    },
-                                    Err(err) => {
-                                        let _ = sender.send(Err(P2pError::Network(err.to_string()))).await;
+                                let sender_ = sender.clone();
+                                tokio::spawn(async move {
+                                    let val = val.accept(Connected::new_empty()).await;
+                                    match val {
+                                        Ok(mut ds) => {
+                                            let mut buf: Vec<u8> = Vec::new();
+                                            //WARN: Not handling errors !!!
+                                            let _ = ds.read_to_end(&mut buf).await;
+                                            //TODO: write a custome protocol, to paste msgs
+                                            let in_msg = IncomingMessage::parse(buf);
+
+                                            todo!();
+                                            let _ = sender_.send(Ok()).await;
+                                        }
+                                        Err(err) => {
+                                            let _ = sender_
+                                                .send(Err(P2pError::Network(err.to_string())))
+                                                .await;
+                                        }
                                     }
-                                }
+                                });
                             }
                         });
                     }

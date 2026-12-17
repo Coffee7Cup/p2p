@@ -47,5 +47,4 @@ pub enum P2pError {
     #[error("Error while extratracting data: {0}")]
     BackwardDataTransformation(String)
 
-    #[error("")]
 }

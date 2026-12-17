@@ -4,13 +4,13 @@ use std::{
     thread,
 };
 
-use crate::{config::EngineConfig, pipes::SimplePipe, proto::PipeLine};
+use crate::{config::EngineConfig, messages::User, pipes::SimplePipe, proto::PipeLine};
 use crate::errors::P2pError;
 use arti_client::{
     TorClient,
     config::{TorClientConfig, TorClientConfigBuilder, onion_service::OnionServiceConfig},
 };
-use futures::StreamExt;
+use futures::{AsyncWriteExt, StreamExt};
 use tokio::{
     io::AsyncReadExt,
     runtime::Builder,
@@ -19,7 +19,7 @@ use tokio::{
 use tor_cell::relaycell::msg::Connected;
 use tor_rtcompat::PreferredRuntime;
 
-use crate::messages::{IncomingMessage, OutgoingMessage};
+use crate::messages::Message;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TorStatus {
@@ -33,11 +33,11 @@ pub enum TorStatus {
 #[derive(Debug)]
 pub enum EngineActions {
     TorInit {
-        reply: oneshot::Sender<Result<(), String>>,
+        reply: oneshot::Sender<Result<(), P2pError>>,
     },
 
     TorExit {
-        reply: oneshot::Sender<Result<(), String>>,
+        reply: oneshot::Sender<Result<(), P2pError>>,
     },
 
     GetStatus {
@@ -47,12 +47,13 @@ pub enum EngineActions {
     Shutdown,
 
     SendMessage {
+        reply: oneshot::Sender<Result<(), P2pError>>,
         recipient: String,
-        message: OutgoingMessage,
+        message: Message,
     },
 
     ListenForMessages {
-        sender: mpsc::Sender<Result<IncomingMessage, P2pError>>,
+        sender: mpsc::Sender<Result<Message, P2pError>>,
         onion_service_conf: OnionServiceConfig,
     },
 }
@@ -160,7 +161,7 @@ impl Engine {
                             tc = Some(_tc);
                         }
                         Err(er) => {
-                            let _ = reply.send(Err(er.to_string()));
+                            let _ = reply.send(Err(P2pError::TorInit(er.to_string())));
                             continue;
                         }
                     }
@@ -202,13 +203,10 @@ impl Engine {
                                     match val {
                                         Ok(mut ds) => {
                                             let mut buf: Vec<u8> = Vec::new();
-                                            //WARN: Not handling errors !!!
                                             let _ = ds.read_to_end(&mut buf).await;
-                                            //TODO: write a custome protocol, to paste msgs
-                                            let in_msg = IncomingMessage::parse(buf);
+                                            let in_msg = Message::decode(&buf);
 
-                                            todo!();
-                                            let _ = sender_.send(Ok()).await;
+                                            let _ = sender_.send(in_msg).await;
                                         }
                                         Err(err) => {
                                             let _ = sender_
@@ -221,10 +219,48 @@ impl Engine {
                         });
                     }
                     None => {
-                        sender.send(Err(P2pError::TorNotConnected));
+                        let _ = sender.send(Err(P2pError::TorNotConnected)).await;
                     }
                 },
-                Some(EngineActions::SendMessage { recipient, message }) => {}
+                Some(EngineActions::SendMessage { recipient, message, reply }) => match &tc {
+                    Some(tc) => {
+                        let tor_client = tc.clone();
+
+                        match tc.connect(recipient).await {
+                            Ok(mut stream) => {
+                                
+                                let msg = message.encode();
+
+                                match msg {
+                                    Ok(msg) => {
+                                        let res = stream.write_all(&msg).await;
+
+                                        if res.is_err() {
+                                            reply.send(Err(P2pError::Internal("Message sending failed".into())));
+                                        }
+
+                                        
+                                    },
+                                    Err(e) => {
+                                        reply.send(Err(e));
+                                    }
+                                };
+                                
+                                // TODO: Have to handle the responce
+                                stream.flush().await.unwrap();
+                            },
+                            Err(e) => {
+                                reply.send(Err(P2pError::Internal(e.to_string())));
+                                return;
+                            }
+                        }
+
+                    },
+
+                    None => {
+                        reply.send(Err(P2pError::TorNotConnected));
+                    }
+                },
                 None => break,
             }
         }

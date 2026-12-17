@@ -24,11 +24,11 @@ impl EngineConfig {
             ));
         }
 
-        std::fs::create_dir_all(&self.state_dir)?;
-        std::fs::create_dir_all(&self.cache_dir)?;
+        std::fs::create_dir_all(&self.state_dir).map_err(|e| P2pError::TorInit(e.to_string()))?;
+        std::fs::create_dir_all(&self.cache_dir).map_err(|e| P2pError::TorInit(e.to_string()))?;
 
-        let state = std::fs::canonicalize(&self.state_dir)?;
-        let cache = std::fs::canonicalize(&self.cache_dir)?;
+        let state = std::fs::canonicalize(&self.state_dir).map_err(|e| P2pError::TorInit(e.to_string()))?;
+        let cache = std::fs::canonicalize(&self.cache_dir).map_err(|e| P2pError::TorInit(e.to_string()))?;
 
         if state == cache {
             return Err(P2pError::TorConfig(

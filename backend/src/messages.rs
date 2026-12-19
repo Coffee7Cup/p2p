@@ -1,21 +1,74 @@
 use crate::errors::P2pError;
+use crate::proto::{compress, decompress};
 use std::convert::TryInto;
 
-// WARN: Encription and compression flags do nothing add this features in v2
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum User {
     Anonymous,
     Known(String),
 }
 
-#[derive(Debug)]
-pub struct Message {
+#[derive(Debug, Clone)]
+pub struct MessageV1 {
     pub protocol_version: u8,
     pub identity: User,
     pub payload: Vec<u8>,
     pub is_encrypted: bool,
     pub is_compressed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    MessageV1(MessageV1),
+}
+#[derive(Debug, Clone)]
+pub struct ProtocolConfigV1 {
+    pub protocol_version: u8,
+    pub is_compressed: bool,
+    pub is_encrypted: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum ProtocolConfig {
+    ProtocolConfigV1(ProtocolConfigV1),
+}
+
+#[derive(Debug, Default)]
+pub struct ProtocolConfigBuilder {
+    is_compressed: Option<bool>,
+    is_encrypted: Option<bool>,
+}
+
+impl ProtocolConfigBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn compression(mut self, enabled: bool) -> Self {
+        self.is_compressed = Some(enabled);
+        self
+    }
+
+    pub fn encryption(mut self, enabled: bool) -> Self {
+        self.is_encrypted = Some(enabled);
+        self
+    }
+
+    pub fn build_v1(self) -> Result<ProtocolConfig, P2pError> {
+        let is_compressed = self.is_compressed.ok_or_else(|| {
+            P2pError::ProtocolConfigError("Compression setting is required for V1".into())
+        })?;
+
+        let is_encrypted = self.is_encrypted.ok_or_else(|| {
+            P2pError::ProtocolConfigError("Encryption setting is required for V1".into())
+        })?;
+
+        Ok(ProtocolConfig::ProtocolConfigV1(ProtocolConfigV1 {
+            protocol_version: PROTOCOL_VERSION,
+            is_compressed,
+            is_encrypted,
+        }))
+    }
 }
 
 const PROTOCOL_VERSION: u8 = 1;
@@ -24,28 +77,52 @@ const FLAG_ENCRYPTED: u8 = 1 << 0;
 const FLAG_COMPRESSED: u8 = 1 << 1;
 const FLAG_KNOWN_USER: u8 = 1 << 2;
 
+const VALID_FLAGS: u8 = FLAG_ENCRYPTED | FLAG_COMPRESSED | FLAG_KNOWN_USER;
+
 const HEADER_SIZE: usize = 7;
+
 const MAX_PAYLOAD_SIZE: usize = 16 * 1024 * 1024;
 const MAX_IDENTITY_SIZE: usize = 62;
 
 impl Message {
-    pub fn new_default(payload: String) -> Self {
-        Message {
-            protocol_version: 1,
-            identity: User::Anonymous,
-            payload: payload.as_bytes().to_vec(),
-            is_encrypted: true,
-            is_compressed: true,
+    pub fn encode(self) -> Result<Vec<u8>, P2pError> {
+        match self {
+            Message::MessageV1(message) => message.encode(),
         }
     }
 
-    pub fn encode(&self) -> Result<Vec<u8>, P2pError> {
+    pub fn decode(buf: &[u8]) -> Result<Self, P2pError> {
+        if buf.is_empty() {
+            return Err(P2pError::Decoding("Empty message".into()));
+        }
+
+        match buf[0] {
+            1 => Ok(Self::MessageV1(MessageV1::decode(buf)?)),
+
+            _ => Err(P2pError::Decoding("Unsupported protocol version".into())),
+        }
+    }
+}
+
+impl MessageV1 {
+    pub fn encode(mut self) -> Result<Vec<u8>, P2pError> {
         if self.protocol_version != PROTOCOL_VERSION {
             return Err(P2pError::Encoding("Unsupported protocol version".into()));
         }
 
         if self.payload.len() > MAX_PAYLOAD_SIZE {
             return Err(P2pError::Encoding("Payload exceeds maximum size".into()));
+        }
+
+        // Compress payload before serialization.
+        if self.is_compressed {
+            self.payload = compress(self.payload)?
+        }
+
+        if self.payload.len() > MAX_PAYLOAD_SIZE {
+            return Err(P2pError::Encoding(
+                "Encoded payload exceeds maximum size".into(),
+            ));
         }
 
         let mut flags = 0u8;
@@ -60,10 +137,10 @@ impl Message {
 
         let identity_bytes: &[u8] = match &self.identity {
             User::Anonymous => &[],
+
             User::Known(identity) => {
                 flags |= FLAG_KNOWN_USER;
 
-                // The 56 when we have just {base64} and 62 ehrn we have {base64}.onion
                 if identity.len() != 56 && identity.len() != 62 {
                     return Err(P2pError::Encoding("Invalid onion identity length".into()));
                 }
@@ -76,24 +153,19 @@ impl Message {
             return Err(P2pError::Encoding("Identity exceeds maximum size".into()));
         }
 
+        let payload_length = u32::try_from(self.payload.len())
+            .map_err(|_| P2pError::Encoding("Payload length overflow".into()))?;
+
         let mut buf = Vec::with_capacity(HEADER_SIZE + identity_bytes.len() + self.payload.len());
 
-        // Protocol version
         buf.push(self.protocol_version);
-
-        // Flags
         buf.push(flags);
 
-        // Payload length (big-endian)
-        buf.extend_from_slice(&(self.payload.len() as u32).to_be_bytes());
+        buf.extend_from_slice(&payload_length.to_be_bytes());
 
-        // Identity length
         buf.push(identity_bytes.len() as u8);
 
-        // Identity
         buf.extend_from_slice(identity_bytes);
-
-        // Payload
         buf.extend_from_slice(&self.payload);
 
         Ok(buf)
@@ -112,7 +184,7 @@ impl Message {
 
         let flags = buf[1];
 
-        if flags & !0b0000_0111 != 0 {
+        if flags & !VALID_FLAGS != 0 {
             return Err(P2pError::Decoding("Unknown message flags".into()));
         }
 
@@ -166,7 +238,20 @@ impl Message {
             User::Anonymous
         };
 
-        let payload = buf[identity_end..].to_vec();
+        let encoded_payload = &buf[identity_end..];
+
+        // Decompress after parsing the frame.
+        let payload = if is_compressed {
+            decompress(encoded_payload.to_vec())?
+        } else {
+            encoded_payload.to_vec()
+        };
+
+        if payload.len() > MAX_PAYLOAD_SIZE {
+            return Err(P2pError::Decoding(
+                "Decompressed payload exceeds maximum size".into(),
+            ));
+        }
 
         Ok(Self {
             protocol_version,

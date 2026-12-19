@@ -4,8 +4,8 @@ use std::{
     thread,
 };
 
-use crate::{config::EngineConfig, messages::User, pipes::SimplePipe, proto::PipeLine};
-use crate::errors::P2pError;
+use crate::config::EngineConfig;
+use crate::{errors::P2pError, messages::ProtocolConfig};
 use arti_client::{
     TorClient,
     config::{TorClientConfig, TorClientConfigBuilder, onion_service::OnionServiceConfig},
@@ -17,6 +17,7 @@ use tokio::{
     sync::{RwLock, mpsc, oneshot},
 };
 use tor_cell::relaycell::msg::Connected;
+use tor_hsservice::StreamRequest;
 use tor_rtcompat::PreferredRuntime;
 
 use crate::messages::Message;
@@ -56,6 +57,7 @@ pub enum EngineActions {
         sender: mpsc::Sender<Result<Message, P2pError>>,
         onion_service_conf: OnionServiceConfig,
     },
+
 }
 
 pub struct Engine {
@@ -144,127 +146,193 @@ impl Engine {
         config: TorClientConfig,
     ) {
         let mut tc: Option<Arc<TorClient<PreferredRuntime>>> = None;
-        let mut _pipeline = PipeLine::new();
-        _pipeline.add(SimplePipe::new());
-        let pipeline = Arc::new(_pipeline);
-        loop {
-            match cmd_rx.recv().await {
-                Some(EngineActions::TorInit { reply }) => {
-                    {
-                        let mut ts = tor_status.write().await;
-                        *ts = TorStatus::Connecting;
-                    }
-                    let _client = TorClient::create_bootstrapped(config.clone()).await;
 
-                    match _client {
-                        Ok(_tc) => {
-                            tc = Some(_tc);
-                        }
-                        Err(er) => {
-                            let _ = reply.send(Err(P2pError::TorInit(er.to_string())));
-                            continue;
-                        }
-                    }
+        let mut protocol: Option<Arc<ProtocolConfig>> = None;
+
+        while let Some(action) = cmd_rx.recv().await {
+            match action {
+                EngineActions::TorInit { reply } => {
+                    handle_tor_init(&mut tc, &tor_status, &config, reply).await;
                 }
-                Some(EngineActions::TorExit { reply }) => {}
-                Some(EngineActions::GetStatus { reply }) => {}
-                Some(EngineActions::Shutdown) => {}
-                Some(EngineActions::ListenForMessages {
+
+                EngineActions::TorExit { reply } => {
+                    handle_tor_exit(&mut tc, &tor_status, reply).await;
+                }
+
+                EngineActions::GetStatus { reply } => {
+                    handle_get_status(&tor_status, reply).await;
+                }
+
+                EngineActions::ListenForMessages {
                     sender,
                     onion_service_conf,
-                }) => match &tc {
-                    Some(val) => {
-                        let tc = val.clone();
-                        tokio::spawn(async move {
-                            let res = match tc.launch_onion_service(onion_service_conf) {
-                                Ok(Some(service)) => service,
-                                Ok(None) => {
-                                    let _ = sender
-                                        .send(Err(P2pError::TorInit(
-                                            "Service is Disabled in config".to_string(),
-                                        )))
-                                        .await;
-                                    return;
-                                }
-                                Err(er) => {
-                                    sender.send(Err(P2pError::TorInit(er.to_string())));
-                                    return;
-                                }
-                            };
+                } => {
+                    handle_listen(&tc, sender, onion_service_conf).await;
+                }
 
-                            let (service, rend_stream) = res;
+                EngineActions::SendMessage {
+                    recipient,
+                    message,
+                    reply,
+                } => {
+                    handle_send_message(&tc, recipient, message, reply).await;
+                }
 
-                            let mut stream = tor_hsservice::handle_rend_requests(rend_stream);
+                EngineActions::Shutdown => {
+                    tc = None;
+                    break;
+                }
 
-                            while let Some(val) = stream.next().await {
-                                let sender_ = sender.clone();
-                                tokio::spawn(async move {
-                                    let val = val.accept(Connected::new_empty()).await;
-                                    match val {
-                                        Ok(mut ds) => {
-                                            let mut buf: Vec<u8> = Vec::new();
-                                            let _ = ds.read_to_end(&mut buf).await;
-                                            let in_msg = Message::decode(&buf);
-
-                                            let _ = sender_.send(in_msg).await;
-                                        }
-                                        Err(err) => {
-                                            let _ = sender_
-                                                .send(Err(P2pError::Network(err.to_string())))
-                                                .await;
-                                        }
-                                    }
-                                });
-                            }
-                        });
-                    }
-                    None => {
-                        let _ = sender.send(Err(P2pError::TorNotConnected)).await;
-                    }
-                },
-                Some(EngineActions::SendMessage { recipient, message, reply }) => match &tc {
-                    Some(tc) => {
-                        let tor_client = tc.clone();
-
-                        match tc.connect(recipient).await {
-                            Ok(mut stream) => {
-                                
-                                let msg = message.encode();
-
-                                match msg {
-                                    Ok(msg) => {
-                                        let res = stream.write_all(&msg).await;
-
-                                        if res.is_err() {
-                                            reply.send(Err(P2pError::Internal("Message sending failed".into())));
-                                        }
-
-                                        
-                                    },
-                                    Err(e) => {
-                                        reply.send(Err(e));
-                                    }
-                                };
-                                
-                                // TODO: Have to handle the responce
-                                stream.flush().await.unwrap();
-                            },
-                            Err(e) => {
-                                reply.send(Err(P2pError::Internal(e.to_string())));
-                                return;
-                            }
-                        }
-
-                    },
-
-                    None => {
-                        reply.send(Err(P2pError::TorNotConnected));
-                    }
-                },
-                None => break,
             }
         }
     }
 }
 
-fn handle_incoming_msgs() -> () {}
+async fn handle_tor_init(
+    tc: &mut Option<Arc<TorClient<PreferredRuntime>>>,
+    tor_status: &Arc<RwLock<TorStatus>>,
+    config: &TorClientConfig,
+    reply: oneshot::Sender<Result<(), P2pError>>,
+) {
+    *tor_status.write().await = TorStatus::Connecting;
+
+    let result = async {
+        let client = TorClient::create_bootstrapped(config.clone())
+            .await
+            .map_err(|e| P2pError::TorInit(e.to_string()))?;
+
+        *tc = Some(client);
+
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            let _ = reply.send(Ok(()));
+        }
+
+        Err(err) => {
+            *tor_status.write().await = TorStatus::NotConnected;
+            let _ = reply.send(Err(err));
+        }
+    }
+}
+
+async fn handle_tor_exit(
+    tc: &mut Option<Arc<TorClient<PreferredRuntime>>>,
+    tor_status: &Arc<RwLock<TorStatus>>,
+    reply: oneshot::Sender<Result<(), P2pError>>,
+) {
+    *tc = None;
+
+    *tor_status.write().await = TorStatus::NotConnected;
+
+    let _ = reply.send(Ok(()));
+}
+
+async fn handle_get_status(tor_status: &Arc<RwLock<TorStatus>>, reply: oneshot::Sender<TorStatus>) {
+    let status = tor_status.read().await.clone();
+
+    let _ = reply.send(status);
+}
+
+async fn handle_listen(
+    tc: &Option<Arc<TorClient<PreferredRuntime>>>,
+    sender: mpsc::Sender<Result<Message, P2pError>>,
+    onion_service_conf: OnionServiceConfig,
+) {
+    let Some(tc) = tc else {
+        let _ = sender.send(Err(P2pError::TorNotConnected)).await;
+        return;
+    };
+
+    let tc = tc.clone();
+
+    tokio::spawn(async move {
+        if let Err(err) = run_onion_listener(tc, onion_service_conf, sender.clone()).await {
+            let _ = sender.send(Err(err)).await;
+        }
+    });
+}
+
+async fn run_onion_listener(
+    tc: Arc<TorClient<PreferredRuntime>>,
+    config: OnionServiceConfig,
+    sender: mpsc::Sender<Result<Message, P2pError>>,
+) -> Result<(), P2pError> {
+    let (service, rend_stream) = tc
+        .launch_onion_service(config)
+        .map_err(|e| P2pError::TorInit(e.to_string()))?
+        .ok_or_else(|| P2pError::TorInit("Onion service is disabled".into()))?;
+
+    let mut stream = tor_hsservice::handle_rend_requests(rend_stream);
+
+    while let Some(request) = stream.next().await {
+        let sender = sender.clone();
+
+        tokio::spawn(async move {
+            let result = handle_incoming_connection(request).await;
+
+            let _ = sender.send(result).await;
+        });
+    }
+
+    drop(service);
+
+    Ok(())
+}
+
+async fn handle_incoming_connection(request: StreamRequest) -> Result<Message, P2pError> {
+    let mut stream = request
+        .accept(Connected::new_empty())
+        .await
+        .map_err(|e| P2pError::Network(e.to_string()))?;
+
+    let mut buf = Vec::new();
+
+    stream
+        .read_to_end(&mut buf)
+        .await
+        .map_err(|e| P2pError::Network(e.to_string()))?;
+
+    Message::decode(&buf)
+}
+
+async fn handle_send_message(
+    tc: &Option<Arc<TorClient<PreferredRuntime>>>,
+    recipient: String,
+    message: Message,
+    reply: oneshot::Sender<Result<(), P2pError>>,
+) {
+    let result = send_message(tc, recipient, message).await;
+
+    let _ = reply.send(result);
+}
+
+async fn send_message(
+    tc: &Option<Arc<TorClient<PreferredRuntime>>>,
+    recipient: String,
+    message: Message,
+) -> Result<(), P2pError> {
+    let tc = tc.as_ref().ok_or(P2pError::TorNotConnected)?;
+
+    let mut stream = tc
+        .connect(recipient)
+        .await
+        .map_err(|e| P2pError::Network(e.to_string()))?;
+
+    let encoded = message.encode()?;
+
+    stream
+        .write_all(&encoded)
+        .await
+        .map_err(|e| P2pError::Network(e.to_string()))?;
+
+    stream
+        .flush()
+        .await
+        .map_err(|e| P2pError::Network(e.to_string()))?;
+
+    Ok(())
+}

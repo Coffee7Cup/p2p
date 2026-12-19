@@ -6,6 +6,4 @@ mod engine;
 mod errors;
 mod messages;
 
-fn main() {
-    println!("Hello, world!");
-}
+mod jni;

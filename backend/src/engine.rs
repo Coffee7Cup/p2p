@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::config::EngineConfig;
-use crate::{errors::P2pError, messages::ProtocolConfig};
+use crate::errors::P2pError;
 use arti_client::{
     TorClient,
     config::{TorClientConfig, TorClientConfigBuilder, onion_service::OnionServiceConfig},
@@ -54,14 +54,16 @@ pub enum EngineActions {
     },
 
     ListenForMessages {
-        sender: mpsc::Sender<Result<Message, P2pError>>,
         onion_service_conf: OnionServiceConfig,
     },
 
+    NextMessage {
+        reply: oneshot::Sender<Result<Message, P2pError>>,
+    },
 }
 
 pub struct Engine {
-    cmd_tx: mpsc::Sender<EngineActions>,
+    pub cmd_tx: mpsc::Sender<EngineActions>,
     tor_status: Arc<RwLock<TorStatus>>,
 }
 
@@ -147,7 +149,10 @@ impl Engine {
     ) {
         let mut tc: Option<Arc<TorClient<PreferredRuntime>>> = None;
 
-        let mut protocol: Option<Arc<ProtocolConfig>> = None;
+        let msg_buff = mpsc::channel::<Result<Message, P2pError>>(64);
+
+        //i guess i need arc
+        let (mut msg_sender, mut msg_receiver) = (None, None);
 
         while let Some(action) = cmd_rx.recv().await {
             match action {
@@ -163,10 +168,16 @@ impl Engine {
                     handle_get_status(&tor_status, reply).await;
                 }
 
-                EngineActions::ListenForMessages {
-                    sender,
-                    onion_service_conf,
-                } => {
+                EngineActions::ListenForMessages { onion_service_conf } => {
+                    if msg_sender.is_some() {
+                        continue;
+                    }
+
+                    let (sender, receiver) = mpsc::channel::<Result<Message, P2pError>>(64);
+
+                    msg_sender = Some(sender.clone());
+                    msg_receiver = Some(receiver);
+
                     handle_listen(&tc, sender, onion_service_conf).await;
                 }
 
@@ -180,9 +191,22 @@ impl Engine {
 
                 EngineActions::Shutdown => {
                     tc = None;
+                    *tor_status.write().await = TorStatus::NotConnected;
+                    // exits the runtime
                     break;
                 }
 
+                EngineActions::NextMessage { reply } => match msg_receiver.as_mut() {
+                    Some(receiver) => {
+                        if let Some(result) = receiver.recv().await {
+                            let _ = reply.send(result);
+                        }
+                    }
+
+                    None => {
+                        let _ = reply.send(Err(P2pError::TorNotConnected));
+                    }
+                },
             }
         }
     }

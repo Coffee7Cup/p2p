@@ -1,4 +1,5 @@
 use thiserror::Error;
+use tokio::time::error;
 
 #[derive(Debug, Error)]
 pub enum P2pError {
@@ -41,12 +42,6 @@ pub enum P2pError {
     #[error("Invalid config: {0}")]
     TorConfig(String),
 
-    #[error("Error while preparing data: {0}")]
-    ForwardDataTransformation(String),
-
-    #[error("Error while extratracting data: {0}")]
-    BackwardDataTransformation(String),
-
-    #[error("Protocol configuration error: {0}")]
-    ProtocolConfigError(String),
+    #[error("Command Failed")]
+    CommandFailed,
 }

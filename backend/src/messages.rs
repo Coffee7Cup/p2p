@@ -21,55 +21,6 @@ pub struct MessageV1 {
 pub enum Message {
     MessageV1(MessageV1),
 }
-#[derive(Debug, Clone)]
-pub struct ProtocolConfigV1 {
-    pub protocol_version: u8,
-    pub is_compressed: bool,
-    pub is_encrypted: bool,
-}
-
-#[derive(Debug, Clone)]
-pub enum ProtocolConfig {
-    ProtocolConfigV1(ProtocolConfigV1),
-}
-
-#[derive(Debug, Default)]
-pub struct ProtocolConfigBuilder {
-    is_compressed: Option<bool>,
-    is_encrypted: Option<bool>,
-}
-
-impl ProtocolConfigBuilder {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn compression(mut self, enabled: bool) -> Self {
-        self.is_compressed = Some(enabled);
-        self
-    }
-
-    pub fn encryption(mut self, enabled: bool) -> Self {
-        self.is_encrypted = Some(enabled);
-        self
-    }
-
-    pub fn build_v1(self) -> Result<ProtocolConfig, P2pError> {
-        let is_compressed = self.is_compressed.ok_or_else(|| {
-            P2pError::ProtocolConfigError("Compression setting is required for V1".into())
-        })?;
-
-        let is_encrypted = self.is_encrypted.ok_or_else(|| {
-            P2pError::ProtocolConfigError("Encryption setting is required for V1".into())
-        })?;
-
-        Ok(ProtocolConfig::ProtocolConfigV1(ProtocolConfigV1 {
-            protocol_version: PROTOCOL_VERSION,
-            is_compressed,
-            is_encrypted,
-        }))
-    }
-}
 
 const PROTOCOL_VERSION: u8 = 1;
 

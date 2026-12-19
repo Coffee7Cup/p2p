@@ -1,7 +1,7 @@
-use std::{collections::VecDeque, path::PathBuf};
+use std::path::PathBuf;
 
 use tokio::sync::{mpsc, oneshot};
-use tor_hsservice::OnionServiceConfig;
+use tor_hsservice::HsNickname;
 
 use crate::{
     config::EngineConfig,
@@ -9,6 +9,8 @@ use crate::{
     errors::P2pError,
     messages::Message,
 };
+
+use arti_client::config::onion_service::OnionServiceConfigBuilder;
 
 // TODO: Is ARC required ?
 struct P2pEngine {
@@ -82,10 +84,25 @@ impl P2pEngine {
         Ok(status)
     }
 
-    pub fn listen_for_messages(&self, nickname: String) {
-        let conf = OnionServiceConfig::
-        self.engine.cmd_tx.blocking_send(EngineActions::ListenForMessages { onion_service_conf: conf });
+    pub fn listen_for_messages(&self, nickname: String) -> Result<(), P2pError> {
+        let nickname = HsNickname::new(nickname).map_err(|e| P2pError::Internal(e.to_string()))?;
+
+        // WARN: I dont know why rustc and clippy are struggling here... 
+
+        let conf = OnionServiceConfigBuilder::new().nickname(nickname).build().map_err(|e| P2pError::Internal(e.to_string()))?;
+        self.engine
+            .cmd_tx
+            .blocking_send(EngineActions::ListenForMessages {
+                onion_service_conf: conf,
+            });
+
+        Ok(())
     }
 
-    pub fn next_message() -> Result<Message, P2pError> {}
+    pub fn next_message(&self) -> Result<Message, P2pError> {
+        let (reply, listen) = oneshot::channel();
+        self.engine.cmd_tx.blocking_send(EngineActions::NextMessage { reply });
+
+        listen.blocking_recv().map_err(|e| P2pError::CommandFailed)?
+    }
 }

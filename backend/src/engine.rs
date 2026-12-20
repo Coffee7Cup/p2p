@@ -133,7 +133,7 @@ impl Engine {
                     *st = TorStatus::Failed(Some("The worker thread paniced !!!".to_string()));
                 }
             })
-            .map_err(P2pError::Runtime)?;
+            .map_err(|e|P2pError::Runtime(e.to_string()))?;
 
         match ready_rx.recv() {
             Ok(Ok(())) => {
@@ -143,7 +143,7 @@ impl Engine {
             Ok(Err(err)) => {
                 error!(error = %err, "Engine runtime initialization failed");
                 let _ = handle.join();
-                return Err(P2pError::Runtime(std::io::Error::other(err)));
+                return Err(P2pError::Runtime("Failed to initialize Engine".into()));
             }
 
             Err(_) => {

@@ -26,7 +26,7 @@ pub fn init_tracing(log_file: impl Into<PathBuf>) -> Result<(), P2pError> {
         .max_files(MAX_LOG_FILES)
         .compression(Compression::Gzip)
         .build()
-        .map_err(P2pError::Runtime)?;
+        .map_err(|e| P2pError::Runtime(e.to_string()))?;
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 

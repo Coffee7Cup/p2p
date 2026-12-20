@@ -28,7 +28,7 @@ impl P2pEngine {
         Ok(Self { engine })
     }
 
-    pub fn shutdown_runtime(&mut self) -> Result<(), P2pError> {
+    pub fn shutdown_runtime(&self) -> Result<(), P2pError> {
         info!("Requesting engine runtime shutdown");
         self.engine
             .cmd_tx

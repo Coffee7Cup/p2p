@@ -34,7 +34,7 @@ pub enum P2pError {
     Network(String),
 
     #[error("Runtime initialization failed: {0}")]
-    Runtime(#[from] std::io::Error),
+    Runtime(String),
 
     #[error("Internal engine error: {0}")]
     Internal(String),

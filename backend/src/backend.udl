@@ -1,5 +1,6 @@
 namespace backend {};
 
+//Im my code I have String for error, so i guess the interface with [Error] eould better
 [Error]
 enum P2pError {
     "TorInit",
@@ -53,7 +54,6 @@ interface P2pEngine {
     [Throws=P2pError, Name=start]
     constructor(u64 threads, string state_dir, string cache_dir, string log_file);
 
-    // Note: UniFFI interface methods take `&self` rather than `&mut self`.
     [Throws=P2pError]
     void shutdown_runtime();
 

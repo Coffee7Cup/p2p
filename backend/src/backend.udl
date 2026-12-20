@@ -1,0 +1,74 @@
+namespace backend {};
+
+[Error]
+enum P2pError {
+    "TorInit",
+    "TorBootstrap",
+    "TorNotConnected",
+    "AlreadyConnected",
+    "NotConnected",
+    "EngineShuttingDown",
+    "ChannelClosed",
+    "Encoding",
+    "Decoding",
+    "Network",
+    "Runtime",
+    "Internal",
+    "TorConfig",
+    "CommandFailed",
+};
+
+// Note: UniFFI UDL `[Enum] interface` variants with fields expect named struct
+// variants in Rust (or use `#[derive(uniffi::Enum)]` proc macros for tuple variants).
+[Enum]
+interface TorStatus {
+    NotConnected();
+    Connecting();
+    Connected();
+    Disconnecting();
+    Failed(string? reason);
+};
+
+[Enum]
+interface User {
+    Anonymous();
+    Known(string identity);
+};
+
+dictionary MessageV1 {
+    u8 protocol_version;
+    User identity;
+    bytes payload;
+    boolean is_encrypted;
+    boolean is_compressed;
+};
+
+[Enum]
+interface Message {
+    MessageV1(MessageV1 message);
+};
+
+interface P2pEngine {
+    // Note: `threads` is `usize` in Rust; UniFFI uses fixed-width integers (u32/u64).
+    [Throws=P2pError, Name=start]
+    constructor(u64 threads, string state_dir, string cache_dir, string log_file);
+
+    // Note: UniFFI interface methods take `&self` rather than `&mut self`.
+    [Throws=P2pError]
+    void shutdown_runtime();
+
+    [Throws=P2pError]
+    void initialize_tor();
+
+    [Throws=P2pError]
+    void exit_tor();
+
+    [Throws=P2pError]
+    TorStatus tor_status();
+
+    [Throws=P2pError]
+    void listen_for_messages(string nickname);
+
+    [Throws=P2pError]
+    Message next_message();
+};

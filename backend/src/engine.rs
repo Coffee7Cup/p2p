@@ -19,6 +19,7 @@ use tokio::{
 use tor_cell::relaycell::msg::Connected;
 use tor_hsservice::StreamRequest;
 use tor_rtcompat::PreferredRuntime;
+use tracing::{debug, error, info, warn};
 
 use crate::messages::Message;
 
@@ -71,10 +72,20 @@ impl Engine {
     pub fn new(config: EngineConfig) -> Result<Self, P2pError> {
         config.verify()?;
 
+        info!(
+            threads = config.threads,
+            state_dir = %config.state_dir.display(),
+            cache_dir = %config.cache_dir.display(),
+            "Building Tor client configuration"
+        );
+
         let tor_config =
             TorClientConfigBuilder::from_directories(&config.state_dir, &config.cache_dir)
                 .build()
-                .map_err(|e| P2pError::TorInit(e.to_string()))?;
+                .map_err(|e| {
+                    error!(error = %e, "Failed to build Tor client configuration");
+                    P2pError::TorInit(e.to_string())
+                })?;
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<EngineActions>(64);
 
@@ -99,6 +110,7 @@ impl Engine {
                     Ok(rt) => rt,
 
                     Err(err) => {
+                        error!(error = %err, "Failed to build Tokio runtime");
                         let _ = ready_tx.send(Err(err.to_string()));
                         return;
                     }
@@ -106,6 +118,7 @@ impl Engine {
 
                 // Runtime is ready.
                 if ready_tx.send(Ok(())).is_err() {
+                    warn!("Engine readiness receiver dropped before startup completed");
                     return;
                 }
 
@@ -115,6 +128,7 @@ impl Engine {
                 }));
 
                 if result.is_err() {
+                    error!("Engine worker thread panicked");
                     let mut st = worker_status.blocking_write();
                     *st = TorStatus::Failed(Some("The worker thread paniced !!!".to_string()));
                 }
@@ -122,14 +136,18 @@ impl Engine {
             .map_err(P2pError::Runtime)?;
 
         match ready_rx.recv() {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => {
+                info!("Engine runtime thread initialized");
+            }
 
             Ok(Err(err)) => {
+                error!(error = %err, "Engine runtime initialization failed");
                 let _ = handle.join();
                 return Err(P2pError::Runtime(std::io::Error::other(err)));
             }
 
             Err(_) => {
+                error!("Engine runtime thread terminated unexpectedly during startup");
                 let _ = handle.join();
                 return Err(P2pError::Internal(
                     "Runtime thread terminated unexpectedly".into(),
@@ -154,25 +172,32 @@ impl Engine {
         //i guess i need arc
         let (mut msg_sender, mut msg_receiver) = (None, None);
 
+        info!("Engine actor loop started");
+
         while let Some(action) = cmd_rx.recv().await {
             match action {
                 EngineActions::TorInit { reply } => {
+                    debug!("Handling TorInit action");
                     handle_tor_init(&mut tc, &tor_status, &config, reply).await;
                 }
 
                 EngineActions::TorExit { reply } => {
+                    debug!("Handling TorExit action");
                     handle_tor_exit(&mut tc, &tor_status, reply).await;
                 }
 
                 EngineActions::GetStatus { reply } => {
+                    debug!("Handling GetStatus action");
                     handle_get_status(&tor_status, reply).await;
                 }
 
                 EngineActions::ListenForMessages { onion_service_conf } => {
                     if msg_sender.is_some() {
+                        warn!("Onion service listener already active; ignoring duplicate request");
                         continue;
                     }
 
+                    debug!("Handling ListenForMessages action");
                     let (sender, receiver) = mpsc::channel::<Result<Message, P2pError>>(64);
 
                     msg_sender = Some(sender.clone());
@@ -186,10 +211,12 @@ impl Engine {
                     message,
                     reply,
                 } => {
+                    debug!(%recipient, "Handling SendMessage action");
                     handle_send_message(&tc, recipient, message, reply).await;
                 }
 
                 EngineActions::Shutdown => {
+                    info!("Shutting down engine actor loop");
                     tc = None;
                     *tor_status.write().await = TorStatus::NotConnected;
                     // exits the runtime
@@ -204,11 +231,14 @@ impl Engine {
                     }
 
                     None => {
+                        warn!("NextMessage requested while no listener is active");
                         let _ = reply.send(Err(P2pError::TorNotConnected));
                     }
                 },
             }
         }
+
+        info!("Engine actor loop exited");
     }
 }
 
@@ -219,6 +249,7 @@ async fn handle_tor_init(
     reply: oneshot::Sender<Result<(), P2pError>>,
 ) {
     *tor_status.write().await = TorStatus::Connecting;
+    info!("Bootstrapping Tor client");
 
     let result = async {
         let client = TorClient::create_bootstrapped(config.clone())
@@ -233,10 +264,12 @@ async fn handle_tor_init(
 
     match result {
         Ok(()) => {
+            info!("Tor client bootstrapped successfully");
             let _ = reply.send(Ok(()));
         }
 
         Err(err) => {
+            error!(error = %err, "Tor client bootstrap failed");
             *tor_status.write().await = TorStatus::NotConnected;
             let _ = reply.send(Err(err));
         }
@@ -248,6 +281,7 @@ async fn handle_tor_exit(
     tor_status: &Arc<RwLock<TorStatus>>,
     reply: oneshot::Sender<Result<(), P2pError>>,
 ) {
+    info!("Stopping Tor client");
     *tc = None;
 
     *tor_status.write().await = TorStatus::NotConnected;
@@ -267,6 +301,7 @@ async fn handle_listen(
     onion_service_conf: OnionServiceConfig,
 ) {
     let Some(tc) = tc else {
+        warn!("Cannot start onion listener: Tor is not connected");
         let _ = sender.send(Err(P2pError::TorNotConnected)).await;
         return;
     };
@@ -275,6 +310,7 @@ async fn handle_listen(
 
     tokio::spawn(async move {
         if let Err(err) = run_onion_listener(tc, onion_service_conf, sender.clone()).await {
+            error!(error = %err, "Onion listener exited with error");
             let _ = sender.send(Err(err)).await;
         }
     });
@@ -290,19 +326,26 @@ async fn run_onion_listener(
         .map_err(|e| P2pError::TorInit(e.to_string()))?
         .ok_or_else(|| P2pError::TorInit("Onion service is disabled".into()))?;
 
+    info!("Onion service launched; awaiting rendezvous requests");
     let mut stream = tor_hsservice::handle_rend_requests(rend_stream);
 
     while let Some(request) = stream.next().await {
+        debug!("Received incoming rendezvous request");
         let sender = sender.clone();
 
         tokio::spawn(async move {
             let result = handle_incoming_connection(request).await;
+
+            if let Err(ref err) = result {
+                error!(error = %err, "Failed to handle incoming connection");
+            }
 
             let _ = sender.send(result).await;
         });
     }
 
     drop(service);
+    info!("Onion service listener stopped");
 
     Ok(())
 }
@@ -320,6 +363,7 @@ async fn handle_incoming_connection(request: StreamRequest) -> Result<Message, P
         .await
         .map_err(|e| P2pError::Network(e.to_string()))?;
 
+    debug!(bytes = buf.len(), "Read incoming message bytes");
     Message::decode(&buf)
 }
 
@@ -341,22 +385,33 @@ async fn send_message(
 ) -> Result<(), P2pError> {
     let tc = tc.as_ref().ok_or(P2pError::TorNotConnected)?;
 
+    debug!(%recipient, "Connecting to recipient");
     let mut stream = tc
-        .connect(recipient)
+        .connect(recipient.clone())
         .await
-        .map_err(|e| P2pError::Network(e.to_string()))?;
+        .map_err(|e| {
+            error!(%recipient, error = %e, "Failed to connect to recipient");
+            P2pError::Network(e.to_string())
+        })?;
 
     let encoded = message.encode()?;
 
     stream
         .write_all(&encoded)
         .await
-        .map_err(|e| P2pError::Network(e.to_string()))?;
+        .map_err(|e| {
+            error!(%recipient, error = %e, "Failed to write message bytes");
+            P2pError::Network(e.to_string())
+        })?;
 
     stream
         .flush()
         .await
-        .map_err(|e| P2pError::Network(e.to_string()))?;
+        .map_err(|e| {
+            error!(%recipient, error = %e, "Failed to flush message stream");
+            P2pError::Network(e.to_string())
+        })?;
 
+    debug!(%recipient, bytes = encoded.len(), "Message sent successfully");
     Ok(())
 }

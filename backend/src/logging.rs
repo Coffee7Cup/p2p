@@ -24,11 +24,10 @@ pub fn init_tracing(log_file: impl Into<PathBuf>) -> Result<(), P2pError> {
         .rotation(Rotation::Never)
         .max_file_size(MAX_LOG_FILE_SIZE)
         .max_files(MAX_LOG_FILES)
-        .compression(Compression::Gzip)
         .build()
         .map_err(|e| P2pError::Runtime(e.to_string()))?;
 
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
 
     match tracing_subscriber::fmt()
         .with_env_filter(filter)

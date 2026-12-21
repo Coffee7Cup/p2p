@@ -1,22 +1,21 @@
 namespace backend {};
 
-//Im my code I have String for error, so i guess the interface with [Error] eould better
 [Error]
-enum P2pError {
-    "TorInit",
-    "TorBootstrap",
-    "TorNotConnected",
-    "AlreadyConnected",
-    "NotConnected",
-    "EngineShuttingDown",
-    "ChannelClosed",
-    "Encoding",
-    "Decoding",
-    "Network",
-    "Runtime",
-    "Internal",
-    "TorConfig",
-    "CommandFailed",
+interface P2pError {
+    TorInit(string message);
+    TorBootstrap(string message);
+    TorNotConnected();
+    AlreadyConnected();
+    NotConnected();
+    EngineShuttingDown();
+    ChannelClosed();
+    Encoding(string message);
+    Decoding(string message);
+    Network(string message);
+    Runtime(string message);
+    Internal(string message);
+    TorConfig(string message);
+    CommandFailed();
 };
 
 // Note: UniFFI UDL `[Enum] interface` variants with fields expect named struct

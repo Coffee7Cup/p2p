@@ -12,12 +12,20 @@ use crate::{
 
 use arti_client::config::onion_service::OnionServiceConfigBuilder;
 
-struct P2pEngine {
+pub struct P2pEngine {
     engine: Engine,
 }
 
 impl P2pEngine {
-    pub fn start(threads: usize, state_dir: String, cache_dir: String, log_file: String) -> Result<Self, P2pError> {
+    pub fn start(
+        threads: u64,
+        state_dir: String,
+        cache_dir: String,
+        log_file: String,
+    ) -> Result<Self, P2pError> {
+        let threads = usize::try_from(threads).map_err(|_| P2pError::TorConfig {
+            message: "Thread count exceeds platform usize".into(),
+        })?;
         logging::init_tracing(&log_file)?;
         info!(threads, %state_dir, %cache_dir, %log_file, "Starting P2P engine");
 
@@ -53,12 +61,10 @@ impl P2pEngine {
                 P2pError::CommandFailed
             })?;
 
-        reply_rx
-            .blocking_recv()
-            .map_err(|e| {
-                error!(error = %e, "Failed to receive TorInit reply");
-                P2pError::CommandFailed
-            })?
+        reply_rx.blocking_recv().map_err(|e| {
+            error!(error = %e, "Failed to receive TorInit reply");
+            P2pError::CommandFailed
+        })?
     }
 
     pub fn exit_tor(&self) -> Result<(), P2pError> {
@@ -72,12 +78,10 @@ impl P2pEngine {
                 P2pError::CommandFailed
             })?;
 
-        listen
-            .blocking_recv()
-            .map_err(|e| {
-                error!(error = %e, "Failed to receive TorExit reply");
-                P2pError::CommandFailed
-            })?
+        listen.blocking_recv().map_err(|e| {
+            error!(error = %e, "Failed to receive TorExit reply");
+            P2pError::CommandFailed
+        })?
     }
 
     pub fn tor_status(&self) -> Result<TorStatus, P2pError> {
@@ -90,12 +94,10 @@ impl P2pEngine {
                 error!(error = %e, "Failed to send GetStatus command");
                 P2pError::CommandFailed
             })?;
-        let status = listen
-            .blocking_recv()
-            .map_err(|e| {
-                error!(error = %e, "Failed to receive GetStatus reply");
-                P2pError::CommandFailed
-            })?;
+        let status = listen.blocking_recv().map_err(|e| {
+            error!(error = %e, "Failed to receive GetStatus reply");
+            P2pError::CommandFailed
+        })?;
 
         Ok(status)
     }
@@ -104,7 +106,9 @@ impl P2pEngine {
         info!(%nickname, "Requesting onion service message listener");
         let nickname = HsNickname::new(nickname).map_err(|e| {
             error!(error = %e, "Invalid onion service nickname");
-            P2pError::Internal(e.to_string())
+            P2pError::Internal {
+                message: e.to_string(),
+            }
         })?;
 
         // WARN: I dont know why rustc and clippy are struggling here...
@@ -114,7 +118,9 @@ impl P2pEngine {
             .build()
             .map_err(|e| {
                 error!(error = %e, "Failed to build onion service config");
-                P2pError::Internal(e.to_string())
+                P2pError::Internal {
+                    message: e.to_string(),
+                }
             })?;
         self.engine
             .cmd_tx
@@ -123,7 +129,9 @@ impl P2pEngine {
             })
             .map_err(|e| {
                 error!(error = %e, "Failed to send ListenForMessages command");
-                P2pError::Internal(e.to_string())
+                P2pError::Internal {
+                    message: e.to_string(),
+                }
             })?;
 
         Ok(())
@@ -137,14 +145,37 @@ impl P2pEngine {
             .blocking_send(EngineActions::NextMessage { reply })
             .map_err(|e| {
                 error!(error = %e, "Failed to send NextMessage command");
-                P2pError::Internal(e.to_string())
+                P2pError::Internal {
+                    message: e.to_string(),
+                }
             })?;
 
-        listen
-            .blocking_recv()
+        listen.blocking_recv().map_err(|e| {
+            error!(error = %e, "Failed to receive NextMessage reply");
+            P2pError::CommandFailed
+        })?
+    }
+
+    pub fn send_message(&self, send_to: String, message: Message) -> Result<(), P2pError> {
+        let (reply, listen) = oneshot::channel();
+
+        self.engine
+            .cmd_tx
+            .blocking_send(EngineActions::SendMessage {
+                reply,
+                recipient: send_to,
+                message,
+            })
             .map_err(|e| {
-                error!(error = %e, "Failed to receive NextMessage reply");
-                P2pError::CommandFailed
-            })?
+                error!(error = %e, "Failed to send SendMessage command");
+                P2pError::Internal {
+                    message: e.to_string(),
+                }
+            })?;
+
+        listen.blocking_recv().map_err(|e| {
+            error!(error = %e, "Failed to recv SendMessage reply");
+            P2pError::CommandFailed
+        })?
     }
 }

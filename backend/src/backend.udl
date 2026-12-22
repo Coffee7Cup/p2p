@@ -70,4 +70,7 @@ interface P2pEngine {
 
     [Throws=P2pError]
     Message next_message();
+
+    [Throws=P2pError]
+    void send_message(string send_to, Message message);
 };

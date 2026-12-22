@@ -19,21 +19,29 @@ impl EngineConfig {
     }
     pub fn verify(&self) -> Result<(), P2pError> {
         if self.threads == 0 {
-            return Err(P2pError::TorBootstrap(
-                "0 is not the valid no of threads".to_string(),
-            ));
+            return Err(P2pError::TorConfig {
+                message: "0 is not the valid no of threads".to_string(),
+            });
         }
 
-        std::fs::create_dir_all(&self.state_dir).map_err(|e| P2pError::TorInit(e.to_string()))?;
-        std::fs::create_dir_all(&self.cache_dir).map_err(|e| P2pError::TorInit(e.to_string()))?;
+        std::fs::create_dir_all(&self.state_dir).map_err(|e| P2pError::TorInit {
+            message: e.to_string(),
+        })?;
+        std::fs::create_dir_all(&self.cache_dir).map_err(|e| P2pError::TorInit {
+            message: e.to_string(),
+        })?;
 
-        let state = std::fs::canonicalize(&self.state_dir).map_err(|e| P2pError::TorInit(e.to_string()))?;
-        let cache = std::fs::canonicalize(&self.cache_dir).map_err(|e| P2pError::TorInit(e.to_string()))?;
+        let state = std::fs::canonicalize(&self.state_dir).map_err(|e| P2pError::TorInit {
+            message: e.to_string(),
+        })?;
+        let cache = std::fs::canonicalize(&self.cache_dir).map_err(|e| P2pError::TorInit {
+            message: e.to_string(),
+        })?;
 
         if state == cache {
-            return Err(P2pError::TorConfig(
-                "State and cache directories must be different".into(),
-            ));
+            return Err(P2pError::TorConfig {
+                message: "State and cache directories must be different".into(),
+            });
         }
 
         Ok(())

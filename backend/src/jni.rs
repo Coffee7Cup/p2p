@@ -3,11 +3,12 @@ use tor_hsservice::HsNickname;
 use tracing::{debug, error, info};
 
 use crate::{
-    config::EngineConfig,
-    engine::{Engine, EngineActions, TorStatus},
-    errors::P2pError,
+    P2pError,
+    engine::{Engine, EngineActions},
     logging,
-    messages::Message,
+    config::EngineConfig,
+    TorStatus,
+    Message
 };
 
 use arti_client::config::onion_service::OnionServiceConfigBuilder;
@@ -24,7 +25,7 @@ impl P2pEngine {
         log_file: String,
     ) -> Result<Self, P2pError> {
         let threads = usize::try_from(threads).map_err(|_| P2pError::TorConfig {
-            message: "Thread count exceeds platform usize".into(),
+            reason: "Thread count exceeds platform usize".into(),
         })?;
         logging::init_tracing(&log_file)?;
         info!(threads, %state_dir, %cache_dir, %log_file, "Starting P2P engine");
@@ -107,7 +108,7 @@ impl P2pEngine {
         let nickname = HsNickname::new(nickname).map_err(|e| {
             error!(error = %e, "Invalid onion service nickname");
             P2pError::Internal {
-                message: e.to_string(),
+                reason: e.to_string(),
             }
         })?;
 
@@ -119,7 +120,7 @@ impl P2pEngine {
             .map_err(|e| {
                 error!(error = %e, "Failed to build onion service config");
                 P2pError::Internal {
-                    message: e.to_string(),
+                    reason: e.to_string(),
                 }
             })?;
         self.engine
@@ -130,7 +131,7 @@ impl P2pEngine {
             .map_err(|e| {
                 error!(error = %e, "Failed to send ListenForMessages command");
                 P2pError::Internal {
-                    message: e.to_string(),
+                    reason: e.to_string(),
                 }
             })?;
 
@@ -146,7 +147,7 @@ impl P2pEngine {
             .map_err(|e| {
                 error!(error = %e, "Failed to send NextMessage command");
                 P2pError::Internal {
-                    message: e.to_string(),
+                    reason: e.to_string(),
                 }
             })?;
 
@@ -169,12 +170,29 @@ impl P2pEngine {
             .map_err(|e| {
                 error!(error = %e, "Failed to send SendMessage command");
                 P2pError::Internal {
-                    message: e.to_string(),
+                    reason: e.to_string(),
                 }
             })?;
 
         listen.blocking_recv().map_err(|e| {
             error!(error = %e, "Failed to recv SendMessage reply");
+            P2pError::CommandFailed
+        })?
+    }
+
+    pub fn get_onion_address(&self) -> Result<String, P2pError> {
+        debug!("Querying onion address");
+        let (reply, listen) = oneshot::channel();
+        self.engine
+            .cmd_tx
+            .blocking_send(EngineActions::GetOnionAddress { reply })
+            .map_err(|e| {
+                error!(error = %e, "Failed to send GetOnionAddress command");
+                P2pError::CommandFailed
+            })?;
+
+        listen.blocking_recv().map_err(|e| {
+            error!(error = %e, "Failed to receive GetOnionAddress reply");
             P2pError::CommandFailed
         })?
     }

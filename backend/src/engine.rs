@@ -11,13 +11,14 @@ use arti_client::{
     config::{TorClientConfig, TorClientConfigBuilder, onion_service::OnionServiceConfig},
 };
 use futures::{AsyncWriteExt, StreamExt};
+use safelog::DisplayRedacted;
 use tokio::{
     io::AsyncReadExt,
     runtime::Builder,
     sync::{Mutex, RwLock, mpsc, oneshot},
 };
 use tor_cell::relaycell::msg::Connected;
-use tor_hsservice::StreamRequest;
+use tor_hsservice::{StreamRequest, RunningOnionService};
 use tor_rtcompat::PreferredRuntime;
 use tracing::{debug, error, info, warn};
 
@@ -61,6 +62,10 @@ pub enum EngineActions {
     NextMessage {
         reply: oneshot::Sender<Result<Message, P2pError>>,
     },
+
+    GetOnionAddress {
+        reply: oneshot::Sender<Result<String, P2pError>>,
+    },
 }
 
 pub struct Engine {
@@ -71,6 +76,7 @@ pub struct Engine {
 impl Engine {
     pub fn new(config: EngineConfig) -> Result<Self, P2pError> {
         config.verify()?;
+        let _ = rustls::crypto::ring::default_provider().install_default();
 
         info!(
             threads = config.threads,
@@ -85,7 +91,7 @@ impl Engine {
                 .map_err(|e| {
                     error!(error = %e, "Failed to build Tor client configuration");
                     P2pError::TorInit {
-                        message: e.to_string(),
+                        reason: e.to_string(),
                     }
                 })?;
 
@@ -138,7 +144,7 @@ impl Engine {
                 }
             })
             .map_err(|e| P2pError::Runtime {
-                message: e.to_string(),
+                reason: e.to_string(),
             })?;
 
         match ready_rx.recv() {
@@ -150,7 +156,7 @@ impl Engine {
                 error!(error = %err, "Engine runtime initialization failed");
                 let _ = handle.join();
                 return Err(P2pError::Runtime {
-                    message: "Failed to initialize Engine".into(),
+                    reason: "Failed to initialize Engine".into(),
                 });
             }
 
@@ -158,7 +164,7 @@ impl Engine {
                 error!("Engine runtime thread terminated unexpectedly during startup");
                 let _ = handle.join();
                 return Err(P2pError::Internal {
-                    message: "Runtime thread terminated unexpectedly".into(),
+                    reason: "Runtime thread terminated unexpectedly".into(),
                 });
             }
         }
@@ -167,44 +173,79 @@ impl Engine {
 
         Ok(Self { cmd_tx, tor_status })
     }
-
+    // INFO: In this pattern, if the actor is busy in processing a request, i will only buffer other
+    // requests, this might be good or bad, only experimenttion will tell. the other approch might
+    // be to use tokio::select, or dispatctching the work to tokio::spawn
     async fn run_engine(
         mut cmd_rx: mpsc::Receiver<EngineActions>,
         tor_status: Arc<RwLock<TorStatus>>,
         config: TorClientConfig,
     ) {
-        let mut tc: Option<Arc<TorClient<PreferredRuntime>>> = None;
-        let mut msg_receiver: Option<Arc<Mutex<mpsc::Receiver<Result<Message, P2pError>>>>> = None;
+        // WARN: I guess there is no other way... I Fucking hate this shit
+        let tc: Arc<RwLock<Option<Arc<TorClient<PreferredRuntime>>>>> = Arc::new(RwLock::new(None));
+        let msg_receiver: Arc<RwLock<Option<Arc<Mutex<mpsc::Receiver<Result<Message, P2pError>>>>>>> =
+            Arc::new(RwLock::new(None));
+        let running_onion_service: Arc<RwLock<Option<Arc<RunningOnionService>>>> =
+            Arc::new(RwLock::new(None));
+        let config = Arc::new(config);
 
         info!("Engine actor loop started");
 
         while let Some(action) = cmd_rx.recv().await {
             match action {
                 EngineActions::TorInit { reply } => {
-                    debug!("Handling TorInit action");
-                    handle_tor_init(&mut tc, &tor_status, &config, reply).await;
+                    let tc = Arc::clone(&tc);
+                    let tor_status = Arc::clone(&tor_status);
+                    let config = Arc::clone(&config);
+
+                    tokio::spawn(async move {
+                        debug!("Handling TorInit action");
+                        handle_tor_init(tc, tor_status, config, reply).await;
+                    });
                 }
 
                 EngineActions::TorExit { reply } => {
-                    debug!("Handling TorExit action");
-                    handle_tor_exit(&mut tc, &tor_status, reply).await;
+                    let tc = Arc::clone(&tc);
+                    let tor_status = Arc::clone(&tor_status);
+                    let msg_receiver = Arc::clone(&msg_receiver);
+                    let running_onion_service = Arc::clone(&running_onion_service);
+
+                    tokio::spawn(async move {
+                        debug!("Handling TorExit action");
+                        handle_tor_exit(tc, tor_status, msg_receiver, running_onion_service, reply).await;
+                    });
                 }
 
                 EngineActions::GetStatus { reply } => {
-                    debug!("Handling GetStatus action");
-                    handle_get_status(&tor_status, reply).await;
+                    let tor_status = Arc::clone(&tor_status);
+
+                    tokio::spawn(async move {
+                        debug!("Handling GetStatus action");
+                        handle_get_status(tor_status, reply).await;
+                    });
                 }
 
                 EngineActions::ListenForMessages { onion_service_conf } => {
-                    if msg_receiver.is_some() {
-                        warn!("Onion service listener already active; ignoring duplicate request");
-                        continue;
-                    }
+                    let tc = Arc::clone(&tc);
+                    let msg_receiver = Arc::clone(&msg_receiver);
+                    let running_onion_service = Arc::clone(&running_onion_service);
 
-                    debug!("Handling ListenForMessages action");
-                    let (sender, receiver) = mpsc::channel::<Result<Message, P2pError>>(64);
-                    msg_receiver = Some(Arc::new(Mutex::new(receiver)));
-                    handle_listen(&tc, sender, onion_service_conf).await;
+                    tokio::spawn(async move {
+                        let mut receiver_guard = msg_receiver.write().await;
+                        if receiver_guard.is_some() {
+                            warn!(
+                                "Onion service listener already active; ignoring duplicate request"
+                            );
+                            return;
+                        }
+
+                        debug!("Handling ListenForMessages action");
+                        let (sender, receiver) = mpsc::channel::<Result<Message, P2pError>>(64);
+                        *receiver_guard = Some(Arc::new(Mutex::new(receiver)));
+                        drop(receiver_guard);
+
+                        handle_listen(tc, running_onion_service, sender, onion_service_conf).await;
+                    });
                 }
 
                 EngineActions::SendMessage {
@@ -212,29 +253,55 @@ impl Engine {
                     message,
                     reply,
                 } => {
-                    debug!(%recipient, "Handling SendMessage action");
-                    handle_send_message(&tc, recipient, message, reply).await;
+                    let tc = Arc::clone(&tc);
+
+                    tokio::spawn(async move {
+                        debug!(%recipient, "Handling SendMessage action");
+                        handle_send_message(tc, recipient, message, reply).await;
+                    });
                 }
 
                 EngineActions::Shutdown => {
-                    info!("Shutting down engine actor loop");
-                    *tor_status.write().await = TorStatus::Disconnecting;
-                    tc = None;
-                    *tor_status.write().await = TorStatus::NotConnected;
+                    let tc = Arc::clone(&tc);
+                    let tor_status = Arc::clone(&tor_status);
+                    let msg_receiver = Arc::clone(&msg_receiver);
+                    let running_onion_service = Arc::clone(&running_onion_service);
+
+                    let handle = tokio::spawn(async move {
+                        info!("Shutting down engine actor loop");
+                        *tor_status.write().await = TorStatus::Disconnecting;
+                        *running_onion_service.write().await = None;
+                        *msg_receiver.write().await = None;
+                        *tc.write().await = None;
+                        *tor_status.write().await = TorStatus::NotConnected;
+                    });
+
+                    let _ = handle.await;
                     break;
                 }
 
                 EngineActions::NextMessage { reply } => {
-                    let Some(receiver) = msg_receiver.clone() else {
-                        warn!("NextMessage requested while no listener is active");
-                        let _ = reply.send(Err(P2pError::TorNotConnected));
-                        continue;
-                    };
+                    let msg_receiver = Arc::clone(&msg_receiver);
 
                     tokio::spawn(async move {
+                        let Some(receiver) = msg_receiver.read().await.clone() else {
+                            warn!("NextMessage requested while no listener is active");
+                            let _ = reply.send(Err(P2pError::TorNotConnected));
+                            return;
+                        };
+
                         let mut receiver = receiver.lock().await;
                         let result = receiver.recv().await.unwrap_or(Err(P2pError::ChannelClosed));
                         let _ = reply.send(result);
+                    });
+                }
+
+                EngineActions::GetOnionAddress { reply } => {
+                    let running_onion_service = Arc::clone(&running_onion_service);
+
+                    tokio::spawn(async move {
+                        debug!("Handling GetOnionAddress action");
+                        handle_get_onion_address(running_onion_service, reply).await;
                     });
                 }
             }
@@ -245,29 +312,23 @@ impl Engine {
 }
 
 async fn handle_tor_init(
-    tc: &mut Option<Arc<TorClient<PreferredRuntime>>>,
-    tor_status: &Arc<RwLock<TorStatus>>,
-    config: &TorClientConfig,
+    tc: Arc<RwLock<Option<Arc<TorClient<PreferredRuntime>>>>>,
+    tor_status: Arc<RwLock<TorStatus>>,
+    config: Arc<TorClientConfig>,
     reply: oneshot::Sender<Result<(), P2pError>>,
 ) {
     *tor_status.write().await = TorStatus::Connecting;
     info!("Bootstrapping Tor client");
 
-    let result = async {
-        let client = TorClient::create_bootstrapped(config.clone())
-            .await
-            .map_err(|e| P2pError::TorBootstrap {
-                message: e.to_string(),
-            })?;
-
-        *tc = Some(client);
-
-        Ok(())
-    }
-    .await;
+    let result = TorClient::create_bootstrapped(config.as_ref().clone())
+        .await
+        .map_err(|e| P2pError::TorBootstrap {
+            reason: e.to_string(),
+        });
 
     match result {
-        Ok(()) => {
+        Ok(client) => {
+            *tc.write().await = Some(client);
             *tor_status.write().await = TorStatus::Connected;
             info!("Tor client bootstrapped successfully");
             let _ = reply.send(Ok(()));
@@ -282,59 +343,86 @@ async fn handle_tor_init(
 }
 
 async fn handle_tor_exit(
-    tc: &mut Option<Arc<TorClient<PreferredRuntime>>>,
-    tor_status: &Arc<RwLock<TorStatus>>,
+    tc: Arc<RwLock<Option<Arc<TorClient<PreferredRuntime>>>>>,
+    tor_status: Arc<RwLock<TorStatus>>,
+    msg_receiver: Arc<RwLock<Option<Arc<Mutex<mpsc::Receiver<Result<Message, P2pError>>>>>>>,
+    running_onion_service: Arc<RwLock<Option<Arc<RunningOnionService>>>>,
     reply: oneshot::Sender<Result<(), P2pError>>,
 ) {
     info!("Stopping Tor client");
     *tor_status.write().await = TorStatus::Disconnecting;
-    *tc = None;
-
+    *running_onion_service.write().await = None;
+    *msg_receiver.write().await = None;
+    *tc.write().await = None;
     *tor_status.write().await = TorStatus::NotConnected;
 
     let _ = reply.send(Ok(()));
 }
 
-async fn handle_get_status(tor_status: &Arc<RwLock<TorStatus>>, reply: oneshot::Sender<TorStatus>) {
+async fn handle_get_status(
+    tor_status: Arc<RwLock<TorStatus>>,
+    reply: oneshot::Sender<TorStatus>,
+) {
     let status = tor_status.read().await.clone();
 
     let _ = reply.send(status);
 }
 
+async fn handle_get_onion_address(
+    running_onion_service: Arc<RwLock<Option<Arc<RunningOnionService>>>>,
+    reply: oneshot::Sender<Result<String, P2pError>>,
+) {
+    let service = running_onion_service.read().await.clone();
+
+    let result = match service {
+        Some(service) => match service.onion_address() {
+            Some(hsid) => Ok(hsid.display_unredacted().to_string()),
+            None => Err(P2pError::Internal {
+                reason: "Onion address not available".into(),
+            }),
+        },
+        None => Err(P2pError::TorNotConnected),
+    };
+
+    let _ = reply.send(result);
+}
+
 async fn handle_listen(
-    tc: &Option<Arc<TorClient<PreferredRuntime>>>,
+    tc: Arc<RwLock<Option<Arc<TorClient<PreferredRuntime>>>>>,
+    running_onion_service: Arc<RwLock<Option<Arc<RunningOnionService>>>>,
     sender: mpsc::Sender<Result<Message, P2pError>>,
     onion_service_conf: OnionServiceConfig,
 ) {
-    let Some(tc) = tc else {
+    let Some(tc) = tc.read().await.clone() else {
         warn!("Cannot start onion listener: Tor is not connected");
         let _ = sender.send(Err(P2pError::TorNotConnected)).await;
         return;
     };
 
-    let tc = tc.clone();
-
-    tokio::spawn(async move {
-        if let Err(err) = run_onion_listener(tc, onion_service_conf, sender.clone()).await {
-            error!(error = %err, "Onion listener exited with error");
-            let _ = sender.send(Err(err)).await;
-        }
-    });
+    if let Err(err) =
+        run_onion_listener(tc, running_onion_service, onion_service_conf, sender.clone()).await
+    {
+        error!(error = %err, "Onion listener exited with error");
+        let _ = sender.send(Err(err)).await;
+    }
 }
 
 async fn run_onion_listener(
     tc: Arc<TorClient<PreferredRuntime>>,
+    running_onion_service: Arc<RwLock<Option<Arc<RunningOnionService>>>>,
     config: OnionServiceConfig,
     sender: mpsc::Sender<Result<Message, P2pError>>,
 ) -> Result<(), P2pError> {
     let (service, rend_stream) = tc
         .launch_onion_service(config)
         .map_err(|e| P2pError::TorInit {
-            message: e.to_string(),
+            reason: e.to_string(),
         })?
         .ok_or_else(|| P2pError::TorInit {
-            message: "Onion service is disabled".into(),
+            reason: "Onion service is disabled".into(),
         })?;
+
+    *running_onion_service.write().await = Some(Arc::clone(&service));
 
     info!("Onion service launched; awaiting rendezvous requests");
     let mut stream = tor_hsservice::handle_rend_requests(rend_stream);
@@ -354,6 +442,7 @@ async fn run_onion_listener(
         });
     }
 
+    *running_onion_service.write().await = None;
     drop(service);
     info!("Onion service listener stopped");
 
@@ -365,7 +454,7 @@ async fn handle_incoming_connection(request: StreamRequest) -> Result<Message, P
         .accept(Connected::new_empty())
         .await
         .map_err(|e| P2pError::Network {
-            message: e.to_string(),
+            reason: e.to_string(),
         })?;
 
     let mut buf = Vec::new();
@@ -374,7 +463,7 @@ async fn handle_incoming_connection(request: StreamRequest) -> Result<Message, P
         .read_to_end(&mut buf)
         .await
         .map_err(|e| P2pError::Network {
-            message: e.to_string(),
+            reason: e.to_string(),
         })?;
 
     debug!(bytes = buf.len(), "Read incoming message bytes");
@@ -382,7 +471,7 @@ async fn handle_incoming_connection(request: StreamRequest) -> Result<Message, P
 }
 
 async fn handle_send_message(
-    tc: &Option<Arc<TorClient<PreferredRuntime>>>,
+    tc: Arc<RwLock<Option<Arc<TorClient<PreferredRuntime>>>>>,
     recipient: String,
     message: Message,
     reply: oneshot::Sender<Result<(), P2pError>>,
@@ -393,11 +482,11 @@ async fn handle_send_message(
 }
 
 async fn send_message(
-    tc: &Option<Arc<TorClient<PreferredRuntime>>>,
+    tc: Arc<RwLock<Option<Arc<TorClient<PreferredRuntime>>>>>,
     recipient: String,
     message: Message,
 ) -> Result<(), P2pError> {
-    let tc = tc.as_ref().ok_or(P2pError::TorNotConnected)?;
+    let tc = tc.read().await.clone().ok_or(P2pError::TorNotConnected)?;
 
     debug!(%recipient, "Connecting to recipient");
     let mut stream = tc
@@ -406,7 +495,7 @@ async fn send_message(
         .map_err(|e| {
             error!(%recipient, error = %e, "Failed to connect to recipient");
             P2pError::Network {
-                message: e.to_string(),
+                reason: e.to_string(),
             }
         })?;
 
@@ -418,7 +507,7 @@ async fn send_message(
         .map_err(|e| {
             error!(%recipient, error = %e, "Failed to write message bytes");
             P2pError::Network {
-                message: e.to_string(),
+                reason: e.to_string(),
             }
         })?;
 
@@ -428,7 +517,7 @@ async fn send_message(
         .map_err(|e| {
             error!(%recipient, error = %e, "Failed to flush message stream");
             P2pError::Network {
-                message: e.to_string(),
+                reason: e.to_string(),
             }
         })?;
 
@@ -438,7 +527,7 @@ async fn send_message(
         .map_err(|e| {
             error!(%recipient, error = %e, "Failed to close message stream");
             P2pError::Network {
-                message: e.to_string(),
+                reason: e.to_string(),
             }
         })?;
 

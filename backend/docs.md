@@ -80,7 +80,7 @@ The public API is exposed via `P2pEngine` in [src/jni.rs](src/jni.rs) and [src/b
 
 #### `P2pError`
 
-- With message (`{ message: String }`): `TorInit`, `TorBootstrap`, `Encoding`, `Decoding`, `Network`, `Runtime`, `Internal`, `TorConfig`
+- With message (`{ reason: String }`): `TorInit`, `TorBootstrap`, `Encoding`, `Decoding`, `Network`, `Runtime`, `Internal`, `TorConfig`
 - Unit variants: `TorNotConnected`, `AlreadyConnected`, `NotConnected`, `EngineShuttingDown`, `ChannelClosed`, `CommandFailed`
 
 Currently defined but not returned anywhere: `AlreadyConnected`, `NotConnected`, `EngineShuttingDown`.

@@ -2,19 +2,19 @@ namespace backend {};
 
 [Error]
 interface P2pError {
-    TorInit(string message);
-    TorBootstrap(string message);
+    TorInit(string reason);
+    TorBootstrap(string reason);
     TorNotConnected();
     AlreadyConnected();
     NotConnected();
     EngineShuttingDown();
     ChannelClosed();
-    Encoding(string message);
-    Decoding(string message);
-    Network(string message);
-    Runtime(string message);
-    Internal(string message);
-    TorConfig(string message);
+    Encoding(string reason);
+    Decoding(string reason);
+    Network(string reason);
+    Runtime(string reason);
+    Internal(string reason);
+    TorConfig(string reason);
     CommandFailed();
 };
 
@@ -73,4 +73,7 @@ interface P2pEngine {
 
     [Throws=P2pError]
     void send_message(string send_to, Message message);
+
+    [Throws=P2pError]
+    string get_onion_address();
 };

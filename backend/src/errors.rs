@@ -2,11 +2,11 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum P2pError {
-    #[error("Tor initialization failed: {message}")]
-    TorInit { message: String },
+    #[error("Tor initialization failed: {reason}")]
+    TorInit { reason: String },
 
-    #[error("Tor bootstrap failed: {message}")]
-    TorBootstrap { message: String },
+    #[error("Tor bootstrap failed: {reason}")]
+    TorBootstrap { reason: String },
 
     #[error("Tor is not connected")]
     TorNotConnected,
@@ -23,23 +23,23 @@ pub enum P2pError {
     #[error("Channel closed")]
     ChannelClosed,
 
-    #[error("Message encoding failed: {message}")]
-    Encoding { message: String },
+    #[error("Message encoding failed: {reason}")]
+    Encoding { reason: String },
 
-    #[error("Message decoding failed: {message}")]
-    Decoding { message: String },
+    #[error("Message decoding failed: {reason}")]
+    Decoding { reason: String },
 
-    #[error("Network operation failed: {message}")]
-    Network { message: String },
+    #[error("Network operation failed: {reason}")]
+    Network { reason: String },
 
-    #[error("Runtime initialization failed: {message}")]
-    Runtime { message: String },
+    #[error("Runtime initialization failed: {reason}")]
+    Runtime { reason: String },
 
-    #[error("Internal engine error: {message}")]
-    Internal { message: String },
+    #[error("Internal engine error: {reason}")]
+    Internal { reason: String },
 
-    #[error("Invalid config: {message}")]
-    TorConfig { message: String },
+    #[error("Invalid config: {reason}")]
+    TorConfig { reason: String },
 
     #[error("Command Failed")]
     CommandFailed,

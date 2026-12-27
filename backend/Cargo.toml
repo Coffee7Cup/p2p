@@ -16,14 +16,19 @@ path = "uniffi-bindgen.rs"
 anyhow = "1.0.104"
 thiserror = "2.0.21"
 
-arti-client = { version = "0.49.0", features = [
+# The tor by defaut uses native-tls, while building on linux might deafult to OpenSSL, this might cause problem on android/windows, hence disables default-features
+arti-client = { version = "0.49.0", default-features = false, features = [
   "tokio",
   "rustls",
+  "compression",
   "onion-service-client",
   "onion-service-service",
   "static-sqlite",
 ] }
 tor-rtcompat = { version = "0.49.0", features = ["tokio", "rustls"] }
+
+# for platform independent TLS implementation
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 tokio = { version = "1.54.1", features = ["full"] }
 
@@ -35,6 +40,7 @@ tor-hsrproxy = "0.49.0"
 futures-core = "0.3.34"
 futures = "0.3.34"
 tor-cell = "0.49.0"
+safelog = "0.10.2"
 ltrace = "0.1.3"
 uniffi = { version = "0.33.0", features = [ "cli" ] }
 

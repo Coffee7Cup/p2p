@@ -45,7 +45,7 @@ impl Message {
     pub fn decode(buf: &[u8]) -> Result<Self, P2pError> {
         if buf.is_empty() {
             return Err(P2pError::Decoding {
-                message: "Empty message".into(),
+                reason: "Empty message".into(),
             });
         }
 
@@ -55,7 +55,7 @@ impl Message {
             }),
 
             _ => Err(P2pError::Decoding {
-                message: "Unsupported protocol version".into(),
+                reason: "Unsupported protocol version".into(),
             }),
         }
     }
@@ -65,13 +65,13 @@ impl MessageV1 {
     pub fn encode(mut self) -> Result<Vec<u8>, P2pError> {
         if self.protocol_version != PROTOCOL_VERSION {
             return Err(P2pError::Encoding {
-                message: "Unsupported protocol version".into(),
+                reason: "Unsupported protocol version".into(),
             });
         }
 
         if self.payload.len() > MAX_PAYLOAD_SIZE {
             return Err(P2pError::Encoding {
-                message: "Payload exceeds maximum size".into(),
+                reason: "Payload exceeds maximum size".into(),
             });
         }
 
@@ -82,7 +82,7 @@ impl MessageV1 {
 
         if self.payload.len() > MAX_PAYLOAD_SIZE {
             return Err(P2pError::Encoding {
-                message: "Encoded payload exceeds maximum size".into(),
+                reason: "Encoded payload exceeds maximum size".into(),
             });
         }
 
@@ -104,7 +104,7 @@ impl MessageV1 {
 
                 if identity.len() != 56 && identity.len() != 62 {
                     return Err(P2pError::Encoding {
-                        message: "Invalid onion identity length".into(),
+                        reason: "Invalid onion identity length".into(),
                     });
                 }
 
@@ -114,12 +114,12 @@ impl MessageV1 {
 
         if identity_bytes.len() > MAX_IDENTITY_SIZE {
             return Err(P2pError::Encoding {
-                message: "Identity exceeds maximum size".into(),
+                reason: "Identity exceeds maximum size".into(),
             });
         }
 
         let payload_length = u32::try_from(self.payload.len()).map_err(|_| P2pError::Encoding {
-            message: "Payload length overflow".into(),
+            reason: "Payload length overflow".into(),
         })?;
 
         let mut buf = Vec::with_capacity(HEADER_SIZE + identity_bytes.len() + self.payload.len());
@@ -140,7 +140,7 @@ impl MessageV1 {
     pub fn decode(buf: &[u8]) -> Result<Self, P2pError> {
         if buf.len() < HEADER_SIZE {
             return Err(P2pError::Decoding {
-                message: "Incomplete message header".into(),
+                reason: "Incomplete message header".into(),
             });
         }
 
@@ -148,7 +148,7 @@ impl MessageV1 {
 
         if protocol_version != PROTOCOL_VERSION {
             return Err(P2pError::Decoding {
-                message: "Unsupported protocol version".into(),
+                reason: "Unsupported protocol version".into(),
             });
         }
 
@@ -156,7 +156,7 @@ impl MessageV1 {
 
         if flags & !VALID_FLAGS != 0 {
             return Err(P2pError::Decoding {
-                message: "Unknown message flags".into(),
+                reason: "Unknown message flags".into(),
             });
         }
 
@@ -166,13 +166,13 @@ impl MessageV1 {
 
         let payload_length = u32::from_be_bytes(
             buf[2..6].try_into().map_err(|_| P2pError::Decoding {
-                message: "Invalid payload length".into(),
+                reason: "Invalid payload length".into(),
             })?,
         ) as usize;
 
         if payload_length > MAX_PAYLOAD_SIZE {
             return Err(P2pError::Decoding {
-                message: "Payload exceeds maximum size".into(),
+                reason: "Payload exceeds maximum size".into(),
             });
         }
 
@@ -180,7 +180,7 @@ impl MessageV1 {
 
         if identity_length > MAX_IDENTITY_SIZE {
             return Err(P2pError::Decoding {
-                message: "Identity exceeds maximum size".into(),
+                reason: "Identity exceeds maximum size".into(),
             });
         }
 
@@ -188,12 +188,12 @@ impl MessageV1 {
             .checked_add(identity_length)
             .and_then(|n| n.checked_add(payload_length))
             .ok_or_else(|| P2pError::Decoding {
-                message: "Invalid message length".into(),
+                reason: "Invalid message length".into(),
             })?;
 
         if buf.len() != expected_length {
             return Err(P2pError::Decoding {
-                message: "Message length mismatch".into(),
+                reason: "Message length mismatch".into(),
             });
         }
 
@@ -202,14 +202,14 @@ impl MessageV1 {
         let identity = if is_known_user {
             if identity_length != 56 && identity_length != 62 {
                 return Err(P2pError::Decoding {
-                    message: "Invalid onion identity length".into(),
+                    reason: "Invalid onion identity length".into(),
                 });
             }
 
             let identity =
                 std::str::from_utf8(&buf[HEADER_SIZE..identity_end]).map_err(|_| {
                     P2pError::Decoding {
-                        message: "Identity is not valid UTF-8".into(),
+                        reason: "Identity is not valid UTF-8".into(),
                     }
                 })?;
 
@@ -219,7 +219,7 @@ impl MessageV1 {
         } else {
             if identity_length != 0 {
                 return Err(P2pError::Decoding {
-                    message: "Anonymous identity must be empty".into(),
+                    reason: "Anonymous identity must be empty".into(),
                 });
             }
 
@@ -237,7 +237,7 @@ impl MessageV1 {
 
         if payload.len() > MAX_PAYLOAD_SIZE {
             return Err(P2pError::Decoding {
-                message: "Decompressed payload exceeds maximum size".into(),
+                reason: "Decompressed payload exceeds maximum size".into(),
             });
         }
 

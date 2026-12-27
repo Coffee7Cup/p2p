@@ -3,7 +3,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use ltrace::{Compression, RollingWriter, Rotation};
+use ltrace::{RollingWriter, Rotation};
 use tracing_subscriber::EnvFilter;
 
 use crate::errors::P2pError;
@@ -26,7 +26,7 @@ pub fn init_tracing(log_file: impl Into<PathBuf>) -> Result<(), P2pError> {
         .max_files(MAX_LOG_FILES)
         .build()
         .map_err(|e| P2pError::Runtime {
-            message: e.to_string(),
+            reason: e.to_string(),
         })?;
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));

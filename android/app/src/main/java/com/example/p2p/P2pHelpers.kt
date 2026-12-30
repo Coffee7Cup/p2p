@@ -30,6 +30,20 @@ fun formatUser(user: User): String {
     }
 }
 
+const val DEFAULT_NICKNAME = "android-user"
+
+fun validateOnionNickname(nickname: String): String? {
+    if (nickname.isBlank()) {
+        return "Nickname cannot be empty"
+    }
+    val invalidChars = nickname.filterNot { it in 'a'..'z' || it in '2'..'7' || it == '-' }.toSet()
+    if (invalidChars.isNotEmpty()) {
+        val formatted = invalidChars.joinToString(" ") { "'$it'" }
+        return "Invalid character(s): $formatted. Use only a-z, 2-7, and hyphens."
+    }
+    return null
+}
+
 fun validateKnownIdentity(identity: String): String? {
     if (identity.length == 56 || identity.length == 62) {
         return null

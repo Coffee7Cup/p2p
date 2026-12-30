@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">P2P Tor</string>
+    <string name="tor_service_channel_name">Tor Messaging Service</string>
+    <string name="tor_service_channel_description">Keeps the P2P Tor engine and onion service active in the background.</string>
+    <string name="tor_service_notification_title">Tor Messaging Service</string>
+    <string name="tor_service_stop_action">Stop</string>
 </resources>

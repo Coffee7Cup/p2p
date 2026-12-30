@@ -1,8 +1,10 @@
 package com.example.p2p.state
 
+import com.example.p2p.DEFAULT_NICKNAME
 import com.example.p2p.LogLevel
 import com.example.p2p.data.database.ConversationEntity
 import com.example.p2p.data.database.MessageEntity
+import com.example.p2p.engine.EngineStatus
 import uniffi.backend.TorStatus
 
 data class EngineConfigUiState(
@@ -10,11 +12,13 @@ data class EngineConfigUiState(
     val stateDir: String = "",
     val cacheDir: String = "",
     val logFile: String = "",
+    val engineStatus: EngineStatus = EngineStatus.NotInitialized,
     val isEngineStarted: Boolean = false,
     val torStatus: TorStatus = TorStatus.NotConnected,
     val onionAddress: String? = null,
     val isListening: Boolean = false,
-    val nickname: String = "AndroidUser",
+    val nickname: String = DEFAULT_NICKNAME,
+    val nicknameError: String? = null,
     val isLoading: Boolean = false,
     val errorMessage: String? = null
 )

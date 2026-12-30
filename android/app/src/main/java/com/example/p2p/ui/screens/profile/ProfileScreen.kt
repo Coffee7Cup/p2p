@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.p2p.data.database.ConversationEntity
+import com.example.p2p.DEFAULT_NICKNAME
 import com.example.p2p.formatTorStatus
 import com.example.p2p.qr.QrCodeGenerator
 import com.example.p2p.state.EngineConfigUiState
@@ -281,7 +282,7 @@ private fun MyProfileCard(
 
                     Column {
                         Text(
-                            text = uiState.nickname.ifBlank { "AndroidUser" },
+                            text = uiState.nickname.ifBlank { DEFAULT_NICKNAME },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -336,7 +337,7 @@ private fun MyProfileCard(
                     )
                     IconButton(
                         onClick = {
-                            onUpdateNickname(nicknameDraft.trim().ifBlank { "AndroidUser" })
+                            onUpdateNickname(nicknameDraft.trim().ifBlank { DEFAULT_NICKNAME })
                             isEditingNickname = false
                         }
                     ) {

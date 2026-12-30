@@ -4,9 +4,12 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.p2p.data.repository.P2pRepository
+import com.example.p2p.DEFAULT_NICKNAME
+import com.example.p2p.P2pApplication
 import com.example.p2p.engine.EngineManager
+import com.example.p2p.service.TorForegroundService
 import com.example.p2p.state.EngineConfigUiState
+import com.example.p2p.validateOnionNickname
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,25 +17,30 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class EngineViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository = P2pRepository.getInstance(application)
     private val prefs = application.getSharedPreferences("p2p_prefs", Context.MODE_PRIVATE)
 
     private val defaultStateDir = "${application.filesDir.absolutePath}/state_dir"
     private val defaultCacheDir = "${application.cacheDir.absolutePath}/cache_dir"
     private val defaultLogFile = "${application.filesDir.absolutePath}/logs/p2p.log"
-    private val initialNickname = prefs.getString("peer_nickname", "AndroidUser") ?: "AndroidUser"
+    private val initialNickname = prefs.getString("peer_nickname", DEFAULT_NICKNAME) ?: DEFAULT_NICKNAME
 
     private val _uiState = MutableStateFlow(
         EngineConfigUiState(
             stateDir = defaultStateDir,
             cacheDir = defaultCacheDir,
             logFile = defaultLogFile,
-            nickname = initialNickname
+            nickname = initialNickname,
+            nicknameError = validateOnionNickname(initialNickname)
         )
     )
     val uiState: StateFlow<EngineConfigUiState> = _uiState.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            EngineManager.engineStatus.collect { status ->
+                _uiState.update { it.copy(engineStatus = status) }
+            }
+        }
         viewModelScope.launch {
             EngineManager.isEngineStarted.collect { started ->
                 _uiState.update { it.copy(isEngineStarted = started) }
@@ -58,9 +66,6 @@ class EngineViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(errorMessage = error) }
             }
         }
-
-        // Auto start engine with default config
-        startEngine()
     }
 
     fun updateThreads(threads: String) {
@@ -68,25 +73,21 @@ class EngineViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateNickname(nickname: String) {
-        _uiState.update { it.copy(nickname = nickname) }
+        val validationError = validateOnionNickname(nickname)
+        _uiState.update {
+            it.copy(
+                nickname = nickname,
+                nicknameError = validationError
+            )
+        }
         prefs.edit().putString("peer_nickname", nickname).apply()
     }
 
     fun startEngine() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val threads = _uiState.value.threadsCount.toULongOrNull() ?: 2UL
-            val result = EngineManager.startEngine(
-                threads = threads,
-                stateDir = _uiState.value.stateDir,
-                cacheDir = _uiState.value.cacheDir,
-                logFile = _uiState.value.logFile
-            )
-            _uiState.update { it.copy(isLoading = false) }
-            if (result.isSuccess) {
-                repository.startMessageConsumer(viewModelScope)
-            }
-        }
+        val threads = _uiState.value.threadsCount.toULongOrNull() ?: 2UL
+        val app = getApplication<P2pApplication>()
+        app.ensureEngineRunning(threads)
+        TorForegroundService.start(app)
     }
 
     fun initializeTor() {
@@ -106,21 +107,27 @@ class EngineViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startListening() {
+        val nickname = _uiState.value.nickname
+        val validationError = validateOnionNickname(nickname)
+        if (validationError != null) {
+            _uiState.update {
+                it.copy(
+                    nicknameError = validationError,
+                    errorMessage = validationError
+                )
+            }
+            return
+        }
+
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val nickname = _uiState.value.nickname.ifBlank { "AndroidUser" }
             EngineManager.listenForMessages(nickname)
             _uiState.update { it.copy(isLoading = false) }
         }
     }
 
     fun shutdownRuntime() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            repository.stopMessageConsumer()
-            EngineManager.shutdownRuntime()
-            _uiState.update { it.copy(isLoading = false) }
-        }
+        TorForegroundService.stop(getApplication())
     }
 
     fun clearError() {

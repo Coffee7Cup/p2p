@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.p2p.engine.EngineStatus
 import com.example.p2p.formatTorStatus
 import com.example.p2p.qr.QrCodeGenerator
 import com.example.p2p.state.EngineConfigUiState
@@ -289,9 +290,15 @@ private fun TorStatusCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val engineLabel = when (uiState.engineStatus) {
+                    EngineStatus.Running -> "Engine Active"
+                    EngineStatus.Initializing -> "Engine Initializing..."
+                    is EngineStatus.Failed -> "Engine Failed"
+                    EngineStatus.NotInitialized -> "Engine Offline"
+                }
                 StateBadge(
-                    label = if (uiState.isEngineStarted) "Engine Active" else "Engine Offline",
-                    isActive = uiState.isEngineStarted
+                    label = engineLabel,
+                    isActive = uiState.engineStatus is EngineStatus.Running
                 )
                 StateBadge(
                     label = if (uiState.isListening) "Listening" else "Not Listening",
@@ -299,7 +306,7 @@ private fun TorStatusCard(
                 )
             }
 
-            if (uiState.isLoading) {
+            if (uiState.isLoading || uiState.engineStatus is EngineStatus.Initializing) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(top = 4.dp)
@@ -712,11 +719,47 @@ private fun RuntimeParametersCard(
                 shape = RectangleShape
             )
 
+            Surface(
+                color = StatusYellow.copy(alpha = 0.08f),
+                shape = RectangleShape,
+                border = BorderStroke(1.dp, StatusYellow.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = null,
+                        tint = StatusYellow,
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(16.dp)
+                    )
+                    Text(
+                        text = "Use only lowercase letters (a-z), numbers (2-7), and hyphens. Avoid uppercase letters and invalid characters.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
             OutlinedTextField(
                 value = uiState.nickname,
                 onValueChange = { viewModel.updateNickname(it) },
                 label = { Text("Peer Nickname") },
                 leadingIcon = { Icon(Icons.Default.Radio, contentDescription = null) },
+                isError = uiState.nicknameError != null,
+                supportingText = uiState.nicknameError?.let { error ->
+                    {
+                        Text(
+                            text = error,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RectangleShape
@@ -911,7 +954,12 @@ private fun ControlActionsCard(
 
                     Button(
                         onClick = { viewModel.startListening() },
-                        enabled = !uiState.isLoading && uiState.torStatus is TorStatus.Connected && !uiState.isListening && uiState.isEngineStarted,
+                        enabled = !uiState.isLoading &&
+                            uiState.torStatus is TorStatus.Connected &&
+                            !uiState.isListening &&
+                            uiState.isEngineStarted &&
+                            uiState.nicknameError == null &&
+                            uiState.nickname.isNotBlank(),
                         modifier = Modifier.weight(1f),
                         shape = RectangleShape,
                         contentPadding = PaddingValues(vertical = 12.dp),

@@ -1,20 +1,35 @@
 package com.example.p2p.engine
 
+import android.content.Context
 import com.example.p2p.formatP2pError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.backend.Message
 import uniffi.backend.P2pEngine
-import uniffi.backend.P2pException
 import uniffi.backend.TorStatus
 import java.io.File
 
+sealed interface EngineStatus {
+    data object NotInitialized : EngineStatus
+    data object Initializing : EngineStatus
+    data object Running : EngineStatus
+    data class Failed(val message: String) : EngineStatus
+}
+
 object EngineManager {
+    private val lifecycleMutex = Mutex()
+
+    @Volatile
     private var engine: P2pEngine? = null
+
+    private val _engineStatus = MutableStateFlow<EngineStatus>(EngineStatus.NotInitialized)
+    val engineStatus: StateFlow<EngineStatus> = _engineStatus.asStateFlow()
 
     private val _isEngineStarted = MutableStateFlow(false)
     val isEngineStarted: StateFlow<Boolean> = _isEngineStarted.asStateFlow()
@@ -31,31 +46,52 @@ object EngineManager {
     private val _engineError = MutableStateFlow<String?>(null)
     val engineError: StateFlow<String?> = _engineError.asStateFlow()
 
+    suspend fun ensureStarted(
+        context: Context,
+        threads: ULong = 2UL
+    ): Result<Unit> {
+        val appContext = context.applicationContext
+        return startEngine(
+            threads = threads,
+            stateDir = "${appContext.filesDir.absolutePath}/state_dir",
+            cacheDir = "${appContext.cacheDir.absolutePath}/cache_dir",
+            logFile = "${appContext.filesDir.absolutePath}/logs/p2p.log"
+        )
+    }
+
     suspend fun startEngine(
         threads: ULong,
         stateDir: String,
         cacheDir: String,
         logFile: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        if (engine != null) {
-            return@withContext Result.success(Unit)
-        }
+        lifecycleMutex.withLock {
+            if (engine != null) {
+                return@withContext Result.success(Unit)
+            }
 
-        try {
-            File(stateDir).mkdirs()
-            File(cacheDir).mkdirs()
-            File(logFile).parentFile?.mkdirs()
-
-            val instance = P2pEngine.start(threads, stateDir, cacheDir, logFile)
-            engine = instance
-            _isEngineStarted.value = true
+            _engineStatus.value = EngineStatus.Initializing
             _engineError.value = null
-            refreshTorStatusInternal(instance)
-            Result.success(Unit)
-        } catch (e: Throwable) {
-            val errorMsg = formatP2pError(e)
-            _engineError.value = errorMsg
-            Result.failure(e)
+
+            try {
+                File(stateDir).mkdirs()
+                File(cacheDir).mkdirs()
+                File(logFile).parentFile?.mkdirs()
+
+                val instance = P2pEngine.start(threads, stateDir, cacheDir, logFile)
+                engine = instance
+                _isEngineStarted.value = true
+                _engineStatus.value = EngineStatus.Running
+                _engineError.value = null
+                refreshTorStatusInternal(instance)
+                Result.success(Unit)
+            } catch (e: Throwable) {
+                val errorMsg = formatP2pError(e)
+                _isEngineStarted.value = false
+                _engineStatus.value = EngineStatus.Failed(errorMsg)
+                _engineError.value = errorMsg
+                Result.failure(e)
+            }
         }
     }
 
@@ -170,19 +206,22 @@ object EngineManager {
     }
 
     suspend fun shutdownRuntime(): Result<Unit> = withContext(Dispatchers.IO) {
-        val inst = engine ?: return@withContext Result.success(Unit)
-        try {
-            inst.shutdownRuntime()
-        } catch (e: Throwable) {
-            // Log or ignore during shutdown
-        } finally {
-            engine = null
-            _isEngineStarted.value = false
-            _isListening.value = false
-            _torStatus.value = TorStatus.NotConnected
-            _onionAddress.value = null
+        lifecycleMutex.withLock {
+            val inst = engine ?: return@withContext Result.success(Unit)
+            try {
+                inst.shutdownRuntime()
+            } catch (_: Throwable) {
+                // Ignore errors during shutdown
+            } finally {
+                engine = null
+                _isEngineStarted.value = false
+                _engineStatus.value = EngineStatus.NotInitialized
+                _isListening.value = false
+                _torStatus.value = TorStatus.NotConnected
+                _onionAddress.value = null
+            }
+            Result.success(Unit)
         }
-        Result.success(Unit)
     }
 
     fun clearError() {

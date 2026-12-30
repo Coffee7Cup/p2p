@@ -5,6 +5,7 @@ and for writing Docs.
 
 1. Encryption 
 2. Compression.
+3. Persist .onion address.
 
 ## How
 My current plan is to share the encryption info with .onion address (public key).

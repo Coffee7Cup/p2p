@@ -81,4 +81,22 @@ class P2pHelpersTest {
         assertEquals(LogLevel.OTHER, parseLogLevel("No log file yet."))
         assertEquals(LogLevel.INFO, parseLogLevel("2026-12-27T12:00:00Z  INFO backend: no ERROR here"))
     }
+
+    @Test
+    fun matchesLogLevelRange_filtersDebugToError() {
+        assertTrue(matchesLogLevelRange(LogLevel.DEBUG, 0, 3))
+        assertTrue(matchesLogLevelRange(LogLevel.INFO, 0, 3))
+        assertTrue(matchesLogLevelRange(LogLevel.WARN, 0, 3))
+        assertTrue(matchesLogLevelRange(LogLevel.ERROR, 0, 3))
+        assertEquals(false, matchesLogLevelRange(LogLevel.TRACE, 0, 3))
+        assertEquals(false, matchesLogLevelRange(LogLevel.OTHER, 0, 3))
+
+        assertEquals(false, matchesLogLevelRange(LogLevel.DEBUG, 1, 2))
+        assertTrue(matchesLogLevelRange(LogLevel.INFO, 1, 2))
+        assertTrue(matchesLogLevelRange(LogLevel.WARN, 1, 2))
+        assertEquals(false, matchesLogLevelRange(LogLevel.ERROR, 1, 2))
+
+        assertTrue(matchesLogLevelRange(LogLevel.ERROR, 3, 3))
+        assertEquals(false, matchesLogLevelRange(LogLevel.WARN, 3, 3))
+    }
 }

@@ -104,7 +104,6 @@ impl P2pEngine {
     }
 
     pub fn listen_for_messages(&self, nickname: String) -> Result<(), P2pError> {
-        info!(%nickname, "Requesting onion service message listener");
         let nickname = HsNickname::new(nickname).map_err(|e| {
             error!(error = %e, "Invalid onion service nickname");
             P2pError::Internal {

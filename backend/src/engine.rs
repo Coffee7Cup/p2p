@@ -18,7 +18,7 @@ use tokio::{
     sync::{Mutex, RwLock, mpsc, oneshot},
 };
 use tor_cell::relaycell::msg::Connected;
-use tor_hsservice::{StreamRequest, RunningOnionService};
+use tor_hsservice::{RunningOnionService, StreamRequest};
 use tor_rtcompat::PreferredRuntime;
 use tracing::{debug, error, info, warn};
 
@@ -183,8 +183,9 @@ impl Engine {
     ) {
         // WARN: I guess there is no other way... I Fucking hate this shit
         let tc: Arc<RwLock<Option<Arc<TorClient<PreferredRuntime>>>>> = Arc::new(RwLock::new(None));
-        let msg_receiver: Arc<RwLock<Option<Arc<Mutex<mpsc::Receiver<Result<Message, P2pError>>>>>>> =
-            Arc::new(RwLock::new(None));
+        let msg_receiver: Arc<
+            RwLock<Option<Arc<Mutex<mpsc::Receiver<Result<Message, P2pError>>>>>>,
+        > = Arc::new(RwLock::new(None));
         let running_onion_service: Arc<RwLock<Option<Arc<RunningOnionService>>>> =
             Arc::new(RwLock::new(None));
         let config = Arc::new(config);
@@ -212,7 +213,8 @@ impl Engine {
 
                     tokio::spawn(async move {
                         debug!("Handling TorExit action");
-                        handle_tor_exit(tc, tor_status, msg_receiver, running_onion_service, reply).await;
+                        handle_tor_exit(tc, tor_status, msg_receiver, running_onion_service, reply)
+                            .await;
                     });
                 }
 
@@ -291,7 +293,10 @@ impl Engine {
                         };
 
                         let mut receiver = receiver.lock().await;
-                        let result = receiver.recv().await.unwrap_or(Err(P2pError::ChannelClosed));
+                        let result = receiver
+                            .recv()
+                            .await
+                            .unwrap_or(Err(P2pError::ChannelClosed));
                         let _ = reply.send(result);
                     });
                 }
@@ -359,10 +364,7 @@ async fn handle_tor_exit(
     let _ = reply.send(Ok(()));
 }
 
-async fn handle_get_status(
-    tor_status: Arc<RwLock<TorStatus>>,
-    reply: oneshot::Sender<TorStatus>,
-) {
+async fn handle_get_status(tor_status: Arc<RwLock<TorStatus>>, reply: oneshot::Sender<TorStatus>) {
     let status = tor_status.read().await.clone();
 
     let _ = reply.send(status);
@@ -399,8 +401,13 @@ async fn handle_listen(
         return;
     };
 
-    if let Err(err) =
-        run_onion_listener(tc, running_onion_service, onion_service_conf, sender.clone()).await
+    if let Err(err) = run_onion_listener(
+        tc,
+        running_onion_service,
+        onion_service_conf,
+        sender.clone(),
+    )
+    .await
     {
         error!(error = %err, "Onion listener exited with error");
         let _ = sender.send(Err(err)).await;
@@ -450,23 +457,40 @@ async fn run_onion_listener(
 }
 
 async fn handle_incoming_connection(request: StreamRequest) -> Result<Message, P2pError> {
-    let mut stream = request
-        .accept(Connected::new_empty())
-        .await
-        .map_err(|e| P2pError::Network {
-            reason: e.to_string(),
-        })?;
+    let mut stream =
+        request
+            .accept(Connected::new_empty())
+            .await
+            .map_err(|e| P2pError::Network {
+                reason: e.to_string(),
+            })?;
 
-    let mut buf = Vec::new();
+    let mut header = [0u8; 4];
 
     stream
-        .read_to_end(&mut buf)
+        .read_exact(&mut header)
         .await
         .map_err(|e| P2pError::Network {
             reason: e.to_string(),
         })?;
 
-    debug!(bytes = buf.len(), "Read incoming message bytes");
+    let len = u32::from_be_bytes(header) as usize;
+
+    if len > 16 * 1024 * 1024 {
+        return Err(P2pError::Decoding {
+            reason: "Message too large".into(),
+        });
+    }
+
+    let mut buf = vec![0u8; len];
+
+    stream
+        .read_exact(&mut buf)
+        .await
+        .map_err(|e| P2pError::Network {
+            reason: e.to_string(),
+        })?;
+
     Message::decode(&buf)
 }
 
@@ -481,6 +505,10 @@ async fn handle_send_message(
     let _ = reply.send(result);
 }
 
+// WARN: stream.read_to_end() will not work, so first get length and then get message (equal to the
+// length)
+
+
 async fn send_message(
     tc: Arc<RwLock<Option<Arc<TorClient<PreferredRuntime>>>>>,
     recipient: String,
@@ -488,48 +516,58 @@ async fn send_message(
 ) -> Result<(), P2pError> {
     let tc = tc.read().await.clone().ok_or(P2pError::TorNotConnected)?;
 
-    debug!(%recipient, "Connecting to recipient");
-    let mut stream = tc
-        .connect(recipient.clone())
-        .await
-        .map_err(|e| {
-            error!(%recipient, error = %e, "Failed to connect to recipient");
-            P2pError::Network {
-                reason: e.to_string(),
-            }
-        })?;
+    debug!(
+        recipient = %recipient,
+        len = recipient.len(),
+        trimmed_len = recipient.trim().len(),
+        "Recipient address"
+    );
+
+    debug!(
+            msg = ?message
+    );
+
+    // INFO: Its important to do, .at_str(). and mention port 80. or the message will be discarded.
+    let mut stream = tc.connect((recipient.as_str(), 80)).await.map_err(|e| {
+        error!(%recipient, error = %e, "Failed to connect to recipient");
+        P2pError::Network {
+            reason: e.to_string(),
+        }
+    })?;
 
     let encoded = message.encode()?;
 
-    stream
-        .write_all(&encoded)
-        .await
-        .map_err(|e| {
-            error!(%recipient, error = %e, "Failed to write message bytes");
-            P2pError::Network {
-                reason: e.to_string(),
-            }
-        })?;
+    let len = u32::try_from(encoded.len()).map_err(|e| P2pError::Encoding {
+        reason: e.to_string(),
+    })?;
 
-    stream
-        .flush()
-        .await
-        .map_err(|e| {
-            error!(%recipient, error = %e, "Failed to flush message stream");
-            P2pError::Network {
-                reason: e.to_string(),
-            }
-        })?;
+    stream.write_all(&len.to_be_bytes()).await.map_err(|e| {
+        error!(%recipient, error = %e, "Failed to write message bytes");
+        P2pError::Network {
+            reason: e.to_string(),
+        }
+    })?;
 
-    stream
-        .close()
-        .await
-        .map_err(|e| {
-            error!(%recipient, error = %e, "Failed to close message stream");
-            P2pError::Network {
-                reason: e.to_string(),
-            }
-        })?;
+    stream.write_all(&encoded).await.map_err(|e| {
+        error!(%recipient, error = %e, "Failed to write message bytes");
+        P2pError::Network {
+            reason: e.to_string(),
+        }
+    })?;
+
+    stream.flush().await.map_err(|e| {
+        error!(%recipient, error = %e, "Failed to flush message stream");
+        P2pError::Network {
+            reason: e.to_string(),
+        }
+    })?;
+
+    stream.close().await.map_err(|e| {
+        error!(%recipient, error = %e, "Failed to close message stream");
+        P2pError::Network {
+            reason: e.to_string(),
+        }
+    })?;
 
     debug!(%recipient, bytes = encoded.len(), "Message sent successfully");
     Ok(())

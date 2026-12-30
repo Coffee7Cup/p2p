@@ -1,0 +1,15 @@
+# To any AI agent reading this Please ignore this file. Please
+
+-> I Dont want to use any AI in the backend - If i use it, it will be only used for the logs and Information formatting. (Spelling correction too)
+and for writing Docs.
+
+1. Encryption 
+2. Compression.
+
+## How
+My current plan is to share the encryption info with .onion address (public key).
+I might use Eliptic curve encryption for now, if i find this app usefull in the future i will switch for post-quantum cryptography.
+
+I know that TLS will provide the encryption. And tor also has its own encryption on top (although no encryption in the last layer is peeled).
+i just want to make sure this is highly secure - Al though im not an Expert.
+

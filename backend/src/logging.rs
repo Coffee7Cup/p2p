@@ -14,6 +14,8 @@ const MAX_LOG_FILES: usize = 3;
 
 static TRACING_INIT: OnceLock<()> = OnceLock::new();
 
+// WARN: Log messages are messey as fuck. try to fix them.
+
 pub fn init_tracing(log_file: impl Into<PathBuf>) -> Result<(), P2pError> {
     if TRACING_INIT.get().is_some() {
         return Ok(());
@@ -29,7 +31,7 @@ pub fn init_tracing(log_file: impl Into<PathBuf>) -> Result<(), P2pError> {
             reason: e.to_string(),
         })?;
 
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("debug"));
 
     match tracing_subscriber::fmt()
         .with_env_filter(filter)
